@@ -321,10 +321,10 @@ INFO:  operator family "vamana_test_l2_bad_norm_ops" of access method vamana con
 
 DROP OPERATOR FAMILY vamana_test_l2_bad_norm_ops USING vamana CASCADE;
 -- A type merely named "vector", not provided by the real vector extension:
--- the name check alone would accept it, but CREATE INDEX now also rejects
--- it via VamanaCheckIndexedTypeProvenance, and amvalidate checks the same
--- thing. The type's own I/O reuses core's textin/textout since nothing
--- here reads or writes an actual value; only the catalog shape matters.
+-- the name check alone would accept it; CREATE INDEX and amvalidate both
+-- check provenance. The type's own I/O reuses core's textin/textout since
+-- nothing here reads or writes an actual value; only the catalog shape
+-- matters.
 CREATE SCHEMA vamana_test_fake;
 CREATE FUNCTION vamana_test_fake.vector_in(cstring) RETURNS vamana_test_fake.vector
 	AS 'textin' LANGUAGE internal IMMUTABLE STRICT;
@@ -363,11 +363,6 @@ INFO:  operator family "vamana_test_fake_vector_ops" of access method vamana ind
 (1 row)
 
 DROP OPERATOR FAMILY vamana_test_fake_vector_ops USING vamana CASCADE;
+SET client_min_messages = warning;
 DROP SCHEMA vamana_test_fake CASCADE;
-NOTICE:  drop cascades to 6 other objects
-DETAIL:  drop cascades to function vamana_test_fake.vector_out(vamana_test_fake.vector)
-drop cascades to type vamana_test_fake.vector
-drop cascades to function vamana_test_fake.vector_in(cstring)
-drop cascades to function vamana_test_fake.vector_l2_squared_distance(vamana_test_fake.vector,vamana_test_fake.vector)
-drop cascades to function vamana_test_fake.l2_distance(vamana_test_fake.vector,vamana_test_fake.vector)
-drop cascades to operator vamana_test_fake.<->(vamana_test_fake.vector,vamana_test_fake.vector)
+RESET client_min_messages;

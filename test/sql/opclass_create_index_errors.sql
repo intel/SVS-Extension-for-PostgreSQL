@@ -79,4 +79,6 @@ CREATE TABLE t (id serial PRIMARY KEY, val vamana_test_fake.vector);
 CREATE INDEX ON t USING vamana (val vamana_test_fake_vector_ops);
 DROP TABLE t;
 DROP OPERATOR FAMILY vamana_test_fake_vector_ops USING vamana CASCADE;
+SET client_min_messages = warning;
 DROP SCHEMA vamana_test_fake CASCADE;
+RESET client_min_messages;

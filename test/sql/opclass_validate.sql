@@ -262,10 +262,10 @@ SELECT amvalidate(oid) FROM pg_opclass
 DROP OPERATOR FAMILY vamana_test_l2_bad_norm_ops USING vamana CASCADE;
 
 -- A type merely named "vector", not provided by the real vector extension:
--- the name check alone would accept it, but CREATE INDEX now also rejects
--- it via VamanaCheckIndexedTypeProvenance, and amvalidate checks the same
--- thing. The type's own I/O reuses core's textin/textout since nothing
--- here reads or writes an actual value; only the catalog shape matters.
+-- the name check alone would accept it; CREATE INDEX and amvalidate both
+-- check provenance. The type's own I/O reuses core's textin/textout since
+-- nothing here reads or writes an actual value; only the catalog shape
+-- matters.
 CREATE SCHEMA vamana_test_fake;
 
 CREATE FUNCTION vamana_test_fake.vector_in(cstring) RETURNS vamana_test_fake.vector
@@ -300,4 +300,6 @@ SELECT amvalidate(oid) FROM pg_opclass
    AND opcmethod = (SELECT oid FROM pg_am WHERE amname = 'vamana');
 
 DROP OPERATOR FAMILY vamana_test_fake_vector_ops USING vamana CASCADE;
+SET client_min_messages = warning;
 DROP SCHEMA vamana_test_fake CASCADE;
+RESET client_min_messages;
