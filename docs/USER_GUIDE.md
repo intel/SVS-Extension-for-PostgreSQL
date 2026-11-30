@@ -869,7 +869,8 @@ The format changed in commit `9395a7c` (September 2026). Every Vamana index buil
 
 A `SELECT` against the same index fails with the same underlying error, routed through the worker:
 
-    ERROR:  vamana worker error: vamana index "documents_vamana_idx" was built with an incompatible on-disk format REINDEX this index.
+    ERROR:  vamana worker error: vamana index "documents_vamana_idx" was built with an incompatible on-disk format
+    HINT:  REINDEX this index.
 
 The index is never read with the wrong layout, so no wrong results are returned; it is simply unusable until rebuilt. To rebuild every Vamana index in a database, run this in each database that has them and execute the statements it returns:
 
