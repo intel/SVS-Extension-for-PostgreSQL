@@ -1891,16 +1891,23 @@ VamanaWorkerWaitUntilAvailable(Oid indexRelid, const char *operation)
 				 errdetail("The database is not currently enabled for vamana."),
 				 errhint("Enable it by updating its row in vamana_databases.")));
 
-	if (entry != NULL && VamanaHeartbeatIsStale(pg_atomic_read_u64(&entry->heartbeat_ts),
-												pg_atomic_read_u64(&entry->save_started_ts),
-												GetCurrentTimestamp()))
-		ereport(ERROR,
-				(errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE),
-				 errmsg("vamana background worker unavailable; cannot %s index %u",
-						operation, indexRelid),
-				 errdetail("The worker's last heartbeat is older than %d ms.",
-						   VAMANA_HEARTBEAT_STALE_MS),
-				 errhint("Check the server log for background worker errors; a server restart may be required.")));
+	if (entry != NULL)
+	{
+		uint64		saveStart = pg_atomic_read_u64(&entry->save_started_ts);
+
+		if (VamanaHeartbeatIsStale(pg_atomic_read_u64(&entry->heartbeat_ts),
+								   saveStart, GetCurrentTimestamp()))
+			ereport(ERROR,
+					(errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE),
+					 errmsg("vamana background worker unavailable; cannot %s index %u",
+							operation, indexRelid),
+					 saveStart != 0 ?
+					 errdetail("The worker has been saving an index for longer than %d ms.",
+							   vamana_worker_startup_timeout_ms) :
+					 errdetail("The worker's last heartbeat is older than %d ms.",
+							   VAMANA_HEARTBEAT_STALE_MS),
+					 errhint("Check the server log for background worker errors; a server restart may be required.")));
+	}
 
 	while (total_waited_ms < vamana_worker_startup_timeout_ms)
 	{

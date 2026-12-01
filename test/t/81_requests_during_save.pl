@@ -15,7 +15,8 @@
 #   An insert and an index scan issued after the save has outlasted the
 #       heartbeat staleness threshold also wait and succeed.
 #   A save that outlasts svs.worker_startup_timeout_ms still fails the
-#       waiting insert, so a hung save cannot block backends forever.
+#       waiting insert, so a hung save cannot block backends forever, and
+#       so does a request that arrives after that point.
 
 use strict;
 use warnings FATAL => 'all';
@@ -176,6 +177,13 @@ like($bounded_err,
 	"insert waiting on a save longer than svs.worker_startup_timeout_ms fails");
 cmp_ok($bounded_ms, '<', 10_000,
 	"and fails within the bound, not when the save ends ($bounded_ms ms)");
+
+# A request arriving after the save has outlasted the bound fails at once and
+# names the save, not the heartbeat threshold.
+my $after_bound = start_request(insert_sql('bound_tbl'));
+like(finish_request($after_bound),
+	qr/cannot insert into index \d+.*DETAIL:  The worker has been saving an index for longer than 2000 ms\./s,
+	"insert arriving after the bound names the save bound");
 
 release_held_save();
 
