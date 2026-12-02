@@ -113,6 +113,7 @@ CreateMetaPage(VamanaBuildState * buildstate)
 	metap->nextExternalId = 0;
 	metap->numDeleted = 0;
 	metap->tidMappingCapacity = 0;
+	metap->saveGeneration = 0;
 
 	((PageHeader) page)->pd_lower =
 		((char *) metap + sizeof(VamanaMetaPageData)) - (char *) page;
@@ -146,38 +147,6 @@ SerializeIndexToPages(VamanaBuildState * buildstate, SVSIndexHandle svsIndex)
 	VamanaSaveIndexToDisk(buildstate->index, svsIndex, buildstate->forkNum, &meta, NULL);
 }
 
-/* Valid compression values; used only in this file */
-static const int VAMANA_VALID_COMPRESSION_VALUES[] = {
-	VAMANA_LEANVEC_UINT4,
-	VAMANA_LEANVEC_INT4,
-	VAMANA_LEANVEC_UINT8,
-	VAMANA_LEANVEC_INT8
-};
-#define VAMANA_NUM_COMPRESSION_VALUES \
-	(sizeof(VAMANA_VALID_COMPRESSION_VALUES) / sizeof(VAMANA_VALID_COMPRESSION_VALUES[0]))
-
-/*
- * (primary bits, residual bits) pairs SVS compiles LVQ specializations for.
- * A pair outside this set fails deep inside the library when the loader looks
- * for a matching specialization, so it is rejected here instead.  Widen this
- * table if an SVS build ever adds specializations; the rule itself does not
- * need rewriting.
- */
-typedef struct VamanaLVQPair
-{
-	int			primary_bits;
-	int			residual_bits;
-}			VamanaLVQPair;
-
-static const VamanaLVQPair VAMANA_VALID_LVQ_PAIRS[] = {
-	{4, 0},
-	{8, 0},
-	{4, 4},
-	{4, 8}
-};
-#define VAMANA_NUM_LVQ_PAIRS \
-	(sizeof(VAMANA_VALID_LVQ_PAIRS) / sizeof(VAMANA_VALID_LVQ_PAIRS[0]))
-
 /*
  * Validate compression parameter (must be one of the valid values).  allow_none
  * additionally accepts 0; pass it only for LVQ's residual, the one parameter
@@ -186,19 +155,12 @@ static const VamanaLVQPair VAMANA_VALID_LVQ_PAIRS[] = {
 static void
 ValidateCompressionParam(int value, const char *param_name, bool allow_none)
 {
-	bool		is_valid = false;
+	bool		is_valid;
 
 	if (allow_none && value == VAMANA_COMPRESSION_NO_RESIDUAL)
 		return;
 
-	for (size_t i = 0; i < VAMANA_NUM_COMPRESSION_VALUES; i++)
-	{
-		if (value == VAMANA_VALID_COMPRESSION_VALUES[i])
-		{
-			is_valid = true;
-			break;
-		}
-	}
+	is_valid = VamanaCompressionValueIsValid(value);
 
 	if (!is_valid)
 	{
@@ -225,46 +187,38 @@ ValidateCompressionOptions(int compression_type, int compression_primary,
 	int			primary_bits = abs(compression_primary);
 	int			secondary_bits = abs(compression_secondary);
 
+	if (VamanaCompressionConfigIsValid(compression_type, compression_primary,
+									   compression_secondary))
+		return;
+
 	if (compression_type == VAMANA_COMPRESSION_LEANVEC)
 	{
 		ValidateCompressionParam(compression_primary, "compression_primary", false);
 		ValidateCompressionParam(compression_secondary, "compression_secondary", false);
 
-		if (primary_bits > secondary_bits)
-		{
-			ereport(ERROR,
-					(errcode(ERRCODE_INVALID_PARAMETER_VALUE),
-					 errmsg("compression_primary (%d-bit) cannot have higher precision than compression_secondary (%d-bit)",
-							primary_bits, secondary_bits),
-					 errhint("Primary quantization must be <= secondary precision (e.g., 4-bit primary with 8-bit secondary is valid)")));
-		}
+		ereport(ERROR,
+				(errcode(ERRCODE_INVALID_PARAMETER_VALUE),
+				 errmsg("compression_primary (%d-bit) cannot have higher precision than compression_secondary (%d-bit)",
+						primary_bits, secondary_bits),
+				 errhint("Primary quantization must be <= secondary precision (e.g., 4-bit primary with 8-bit secondary is valid)")));
 	}
 	else if (compression_type == VAMANA_COMPRESSION_LVQ)
 	{
-		bool		is_valid = false;
-
 		ValidateCompressionParam(compression_primary, "compression_primary", false);
 		ValidateCompressionParam(compression_secondary, "compression_secondary", true);
 
-		for (size_t i = 0; i < VAMANA_NUM_LVQ_PAIRS; i++)
-		{
-			if (primary_bits == VAMANA_VALID_LVQ_PAIRS[i].primary_bits &&
-				secondary_bits == VAMANA_VALID_LVQ_PAIRS[i].residual_bits)
-			{
-				is_valid = true;
-				break;
-			}
-		}
-
-		if (!is_valid)
-		{
-			ereport(ERROR,
-					(errcode(ERRCODE_INVALID_PARAMETER_VALUE),
-					 errmsg("unsupported LVQ configuration: %d-bit primary with %d-bit residual",
-							primary_bits, secondary_bits),
-					 errhint("Supported LVQ configurations are 4- or 8-bit primary with no residual (compression_secondary = 0), or 4-bit primary with a 4- or 8-bit residual.")));
-		}
+		ereport(ERROR,
+				(errcode(ERRCODE_INVALID_PARAMETER_VALUE),
+				 errmsg("unsupported LVQ configuration: %d-bit primary with %d-bit residual",
+						primary_bits, secondary_bits),
+				 errhint("Supported LVQ configurations are 4- or 8-bit primary with no residual (compression_secondary = 0), or 4-bit primary with a 4- or 8-bit residual.")));
 	}
+
+	/*
+	 * Unreachable today; stops a future rule change from accepting an
+	 * invalid config silently.
+	 */
+	elog(ERROR, "unexpected compression configuration");
 }
 
 /*
@@ -280,7 +234,7 @@ InitBuildState(VamanaBuildState * buildstate, Relation heap, Relation index,
 	buildstate->index = index;
 	buildstate->indexInfo = indexInfo;
 	buildstate->forkNum = forkNum;
-	buildstate->typeInfo = VamanaGetTypeInfo(index);
+	buildstate->typeInfo = VamanaGetTypeInfoForBuild(index);
 
 	buildstate->graph_degree = opts ? opts->graph_degree : VAMANA_DEFAULT_GRAPH_DEGREE;
 	/* If alpha = -1, SVS uses its internal default (1.2 for L2) */
@@ -845,7 +799,7 @@ vamanabuild(Relation heap, Relation index, IndexInfo *indexInfo)
 					(errcode(ERRCODE_INTERNAL_ERROR),
 					 errmsg("failed to build SVS index"),
 					 errdetail_log("SVS error code: %d.", error_code),
-					 errhint("Try increasing maintenance_work_mem or reducing vector dimensions.")));
+					 errhint("Check the server log for the SVS error code. If memory is limited, reduce the vector dimensions or see svs.max_build_memory.")));
 		}
 
 		ereport(NOTICE,
@@ -951,7 +905,8 @@ vamanabuild(Relation heap, Relation index, IndexInfo *indexInfo)
 						meta.nextExternalId,
 						(int) meta.numDeleted,
 						RelationGetRelid(heap),
-						index->rd_index->indkey.values[0] - 1))
+						index->rd_index->indkey.values[0] - 1,
+						meta.saveGeneration))
 				{
 					/*
 					 * The reservation stays in HANDOFF: the index is

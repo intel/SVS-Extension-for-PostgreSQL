@@ -47,7 +47,7 @@ VamanaWorkerRequireShmemInitialized(void)
 		ereport(ERROR,
 				(errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE),
 				 errmsg("vamana shared worker state is not initialized"),
-				 errhint("Ensure vamana is in shared_preload_libraries and the server was restarted.")));
+				 errhint("Ensure the svs extension is listed in shared_preload_libraries and restart PostgreSQL.")));
 }
 
 /*
@@ -199,6 +199,8 @@ VamanaWorkerResetEntryState(VamanaWorkerShmem *entry)
 	pg_atomic_write_u32(&entry->accepting, 0);
 	pg_atomic_write_u32(&entry->evict_all, 0);
 	pg_atomic_write_u64(&entry->heartbeat_ts, 0);
+	pg_atomic_write_u64(&entry->save_started_ts, 0);
+	pg_atomic_write_u64(&entry->save_ended_ts, 0);
 	pg_atomic_write_u32(&entry->dbEnabled, 1);
 	pg_atomic_write_u32(&entry->stopRequested, 0);
 	entry->servicedRestartGeneration = 0;
@@ -283,6 +285,8 @@ VamanaWorkerInitSlot(VamanaWorkerShmem *entry, char *slotRegion)
 
 	pg_atomic_init_u32(&entry->evict_all, 0);
 	pg_atomic_init_u64(&entry->heartbeat_ts, 0);
+	pg_atomic_init_u64(&entry->save_started_ts, 0);
+	pg_atomic_init_u64(&entry->save_ended_ts, 0);
 	pg_atomic_init_u32(&entry->indexCount, 0);
 	pg_atomic_init_u32(&entry->desiredSearchThreads, 0);
 	pg_atomic_init_u32(&entry->grantedSearchThreads, 0);
@@ -741,15 +745,31 @@ VamanaWorkerIndexCountSnapshot(Oid dbOid, uint32 *count)
 	return true;
 }
 
+typedef struct IndexCountDeltaCtx
+{
+	int			delta;
+	bool		crossedZero;	/* out: counter went 0 -> nonzero or back */
+} IndexCountDeltaCtx;
+
 static void
 ApplyIndexCountDeltaCb(VamanaWorkerShmem *entry, void *ctx)
 {
-	int			delta = *((int *) ctx);
+	IndexCountDeltaCtx *dctx = (IndexCountDeltaCtx *) ctx;
+	uint32		before;
+	uint32		after;
 
-	if (delta > 0)
-		pg_atomic_fetch_add_u32(&entry->indexCount, (uint32) delta);	// NOLINT(bugprone-narrowing-conversions): already-explicit cast; the flagged narrowing is inside PostgreSQL's own atomics implementation, not this call
+	if (dctx->delta > 0)
+	{
+		before = pg_atomic_fetch_add_u32(&entry->indexCount, (uint32) dctx->delta);	// NOLINT(bugprone-narrowing-conversions): already-explicit cast; the flagged narrowing is inside PostgreSQL's own atomics implementation, not this call
+		after = before + (uint32) dctx->delta;
+	}
 	else
-		pg_atomic_fetch_sub_u32(&entry->indexCount, (uint32) (-delta));	// NOLINT(bugprone-narrowing-conversions): same as above
+	{
+		before = pg_atomic_fetch_sub_u32(&entry->indexCount, (uint32) (-dctx->delta));	// NOLINT(bugprone-narrowing-conversions): same as above
+		after = before - (uint32) (-dctx->delta);
+	}
+
+	dctx->crossedZero = (before == 0) != (after == 0);
 }
 
 /*
@@ -758,14 +778,26 @@ ApplyIndexCountDeltaCb(VamanaWorkerShmem *entry, void *ctx)
  * write untorn, but only the lock keeps it aimed at this database, and a delta
  * landing on another tenant's counter would move the gate on removing that
  * database's row.
+ *
+ * The launcher grants search threads only to a database with an index, so it
+ * is kicked when the counter crosses zero.  The kick comes after the header
+ * lock is released: SvsWakeBackend takes ProcArrayLock, and the two must not
+ * nest.
  */
 static void
 ApplyIndexCountDelta(Oid dbOid, int delta)
 {
+	IndexCountDeltaCtx dctx;
+
 	if (delta == 0)
 		return;
 
-	(void) VamanaWorkerWithEntry(dbOid, ApplyIndexCountDeltaCb, &delta);
+	dctx.delta = delta;
+	dctx.crossedZero = false;
+
+	if (VamanaWorkerWithEntry(dbOid, ApplyIndexCountDeltaCb, &dctx) &&
+		dctx.crossedZero)
+		SvsKickLauncher();
 }
 
 /*
@@ -1246,6 +1278,8 @@ VamanaWorkerClearDeadEntry(Oid dbOid)
 	{
 		entry->workerPid = 0;
 		pg_atomic_write_u64(&entry->heartbeat_ts, 0);
+		pg_atomic_write_u64(&entry->save_started_ts, 0);
+		pg_atomic_write_u64(&entry->save_ended_ts, 0);
 		pg_atomic_write_u32(&entry->registeredSearchSlots, 0);
 	}
 
@@ -1393,13 +1427,18 @@ VamanaSlotErrcode(uint8 category)
 }
 
 /*
- * Sole writer of a slot's terminal error state: message, category, then the
- * status transition that publishes both to the waiting backend.
+ * Sole writer of a slot's terminal error state: message, hint, category,
+ * then the status transition that publishes all three to the waiting
+ * backend. hint may be NULL; errorHint is always written (cleared when
+ * there is none) so a slot never carries a hint left over from an earlier,
+ * unrelated failure on the same pool entry.
  */
 void
-VamanaWorkerFailSlot(VamanaWorkerSlot *slot, const char *message, uint8 category)
+VamanaWorkerFailSlot(VamanaWorkerSlot *slot, const char *message, const char *hint,
+					 uint8 category)
 {
 	snprintf(slot->errorMessage, sizeof(slot->errorMessage), "%s", message);
+	snprintf(slot->errorHint, sizeof(slot->errorHint), "%s", hint ? hint : "");
 	slot->errorCategory = category;
 	pg_write_barrier();
 	pg_atomic_write_u32(&slot->status, VAMANA_SLOT_ERROR);

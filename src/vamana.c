@@ -92,14 +92,15 @@ VamanaInit(void)
 	add_int_reloption(vamana_relopt_kind, "build_window_size", "Build window size (-1 = 2 * graph_degree)",
 					  VAMANA_DEFAULT_BUILD_WINDOW, VAMANA_MIN_BUILD_WINDOW, VAMANA_MAX_BUILD_WINDOW,
 					  AccessExclusiveLock);
-	add_int_reloption(vamana_relopt_kind, "search_window_size", "Search window size for build and query (-1 = 100)",
+	add_int_reloption(vamana_relopt_kind, "search_window_size", "Search window size (default 100, not currently used; svs.search_window_size governs)",
 					  VAMANA_DEFAULT_SEARCH_WINDOW, VAMANA_MIN_SEARCH_WINDOW, VAMANA_MAX_SEARCH_WINDOW,
 					  AccessExclusiveLock);
 	add_bool_reloption(vamana_relopt_kind, "use_search_history", "Maintain visited set during search (default true)",
 					   VAMANA_DEFAULT_USE_SEARCH_HISTORY, AccessExclusiveLock);
 	add_int_reloption(vamana_relopt_kind, "compression_type",
 					  "Compression type (0=none, 1=leanvec, 2=lvq)",
-					  VAMANA_DEFAULT_COMPRESSION_TYPE, 0, 2,
+					  VAMANA_DEFAULT_COMPRESSION_TYPE,
+					  VAMANA_COMPRESSION_NONE, VAMANA_COMPRESSION_LVQ,
 					  AccessExclusiveLock);
 	add_int_reloption(vamana_relopt_kind, "compression_primary", "Primary quantization (4=UINT4, -4=INT4, 8=UINT8, -8=INT8)",
 					  VAMANA_DEFAULT_COMPRESSION_PRIMARY, -8, 8, AccessExclusiveLock);
@@ -247,7 +248,9 @@ VamanaInit(void)
 
 	DefineCustomIntVariable("svs.worker_startup_timeout_ms",
 							"Milliseconds to wait for the background worker to finish startup before erroring",
-							"Increase this if the server has many large indexes or slow disk.",
+							"Also bounds how long a request waits while the worker saves an "
+							"index to disk.  Increase this if the server has many large indexes "
+							"or slow disk.",
 							&vamana_worker_startup_timeout_ms,
 							60000, 1000, 300000,
 							PGC_SIGHUP,

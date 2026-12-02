@@ -141,6 +141,7 @@ typedef struct VamanaWorkerSlot
 	int				searchWindowSize;
 	int				numResults;		/* results written by worker (SEARCH / DELETE count) */
 	char			errorMessage[512]; /* set on VAMANA_SLOT_ERROR */
+	char			errorHint[256]; /* optional; empty if the error has no hint */
 	uint8			errorCategory;	/* VAMANA_ERR_* set by BGW on VAMANA_SLOT_ERROR */
 	Latch			latch;			/* InitSharedLatch'd; backend owns while waiting */
 
@@ -291,6 +292,16 @@ typedef struct VamanaWorkerShmem
 
 	/* Updated each BGW loop iteration; backends check for hung worker. */
 	pg_atomic_uint64 heartbeat_ts;	/* TimestampTz stored as uint64 */
+
+	/*
+	 * Start time of the index save the worker's main loop is inside right now
+	 * (TimestampTz stored as uint64), or 0.  The loop neither serves requests
+	 * nor refreshes heartbeat_ts until the save returns, so this is what lets
+	 * a backend tell a worker busy saving from a hung one.
+	 */
+	pg_atomic_uint64 save_started_ts;
+	/* End time of the most recent such save, or 0 if none yet. */
+	pg_atomic_uint64 save_ended_ts;
 
 	/*
 	 * Mirrors this database's current vamana_databases.enabled, published by
@@ -653,7 +664,8 @@ PGDLLEXPORT bool SvsSlotOwnerIsAlive(Oid dbOid, pid_t ownerPid);
 LWLock *VamanaGetIndexLock(VamanaWorkerShmem *entry, Oid relid);
 uint8	VamanaCategorizeSQLState(int sqlerrcode);
 int		VamanaSlotErrcode(uint8 category);
-void	VamanaWorkerFailSlot(VamanaWorkerSlot *slot, const char *message, uint8 category);
+void	VamanaWorkerFailSlot(VamanaWorkerSlot *slot, const char *message, const char *hint,
+							uint8 category);
 
 /* vamanaworker.c */
 extern bool vamana_eviction_suppressed;
@@ -669,10 +681,11 @@ extern bool vamana_eviction_suppressed;
 bool	VamanaShutdownCancelPending(void);
 
 /*
- * Pure staleness kernel over a raw heartbeat and a reference clock; shared by
- * the live entry-path check and the snapshot-path worker-state classifier.
+ * Pure staleness kernel over a raw heartbeat, the raw start time of the index
+ * save in progress (0 if none) and a reference clock; shared by the live
+ * entry-path check and the snapshot-path worker-state classifier.
  */
-bool	VamanaHeartbeatIsStale(uint64 rawHb, TimestampTz now);
+bool		VamanaHeartbeatIsStale(uint64 rawHb, uint64 rawSaveStart, TimestampTz now);
 
 /*
  * Counter-maintenance policy: is indexCount kept current on this node?  Derived
@@ -726,6 +739,16 @@ SVSIndexHandle VamanaWorkerGetOrLoadIndex(Oid relid, bool *loadedFromDisk,
 SVSIndexHandle VamanaWorkerEnsureIndexCurrent(Oid relid, bool propagateResidencyRefusal);
 void	VamanaWorkerResetStaleSlots(void);
 
+/*
+ * Returns the error from the most recent VamanaWorkerGetOrLoadIndex() call
+ * that failed with an ereport-able error, or false if that call returned
+ * NULL for some other reason (for example, a DDL lock skip). Valid only
+ * immediately after such a call returns NULL, before any other load is
+ * attempted.
+ */
+bool	VamanaWorkerGetLastLoadError(int *sqlerrcode, const char **message,
+									const char **hint);
+
 /* Converges a standby's cache onto targetRelids; returns true once every relid has a live slot. */
 bool	VamanaReconcileStandbyCache(List *targetRelids,
 									void (*activateSlot) (Oid relid));
@@ -766,7 +789,8 @@ bool	VamanaWorkerSubmitLoad(Oid indexRelid,
 							   int distance_type, int data_type,
 							   int numVectors, int tidMappingCapacity,
 							   uint64 nextExternalId, int numDeleted,
-							   Oid heapRelid, int vectorAttNum);
+							   Oid heapRelid, int vectorAttNum,
+							   TimestampTz saveGeneration);
 bool	VamanaWorkerSubmitWarmup(Oid indexRelid);
 
 void	VamanaReleaseIndexLock(VamanaWorkerShmem *entry, Oid relid);
@@ -817,6 +841,7 @@ typedef struct VamanaLoadParams
 	int			numDeleted;
 	Oid			heapRelid;			/* heap relation OID (for replay decoder) */
 	int			vectorAttNum;		/* 0-based heap attribute number of the vector column */
+	TimestampTz saveGeneration;	/* metapage's stamp; checked against the save directory's own marker */
 } VamanaLoadParams;
 
 #endif							/* VAMANA_WORKER_H */
