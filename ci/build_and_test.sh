@@ -16,8 +16,9 @@
 #                   TAP and injection points enabled, plus the
 #                   injection_points test module (needed by TAP, not
 #                   installed by docs/build_guide's own install)
-#   build-svs       download the prebuilt SVS C API release via
-#                   docs/build_guide (SVS_TAG in docs/build_guide/config)
+#   build-svs       install the SVS C API via docs/build_guide (SVS_TAG in
+#                   docs/build_guide/config): the prebuilt release on
+#                   x86-64, a source build without LVQ/LeanVec elsewhere
 #   build-pgvector  build and install vanilla pgvector via docs/build_guide
 #   build-extension build and install this extension via docs/build_guide
 #                   (WERROR=1)
