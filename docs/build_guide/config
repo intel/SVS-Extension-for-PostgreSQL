@@ -21,6 +21,21 @@ SVS_TAG=${SVS_TAG:-"v0.5.0"}
 SVS_URL=${SVS_URL:-"https://github.com/intel/ScalableVectorSearch/releases/download/${SVS_TAG}/svs-c-api.tar.gz"}
 SVS_INSTALL_DIR=${BASE_DIR}/svs_install
 
+# The prebuilt release asset is x86-64 only. On any other architecture (e.g.
+# aarch64), build_svs.sh instead builds bindings/c from source at SVS_TAG
+# with LVQ/LeanVec disabled, since that core ships only as a prebuilt x86-64
+# library. Set SVS_BUILD_FROM_SOURCE=1 to force a source build on x86-64 too
+# (or 0 to force the download).
+if [[ -z "${SVS_BUILD_FROM_SOURCE:-}" ]]; then
+    [[ "$(uname -m)" == x86_64 ]] && SVS_BUILD_FROM_SOURCE=0 || SVS_BUILD_FROM_SOURCE=1
+fi
+SVS_REPO=${SVS_REPO:-https://github.com/intel/ScalableVectorSearch.git}
+SVS_SRC_DIR=${BASE_DIR}/ScalableVectorSearch
+SVS_BUILD_DIR=${SVS_SRC_DIR}/build
+# Source builds only. ON fetches upstream's prebuilt x86-64 LVQ/LeanVec core,
+# so it only works on x86-64.
+SVS_ENABLE_LVQ_LEANVEC=${SVS_ENABLE_LVQ_LEANVEC:-OFF}
+
 # ── vanilla pgvector (provides vector/halfvec types) ─────────────────────────
 PGV_VANILLA_REPO=https://github.com/pgvector/pgvector.git
 PGV_VANILLA_TAG=v0.8.2

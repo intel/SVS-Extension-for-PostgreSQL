@@ -35,20 +35,19 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # stock: the same SVS build as the x86 workflow (expected to fail on
-        # aarch64, recorded as evidence). open-core: LVQ/LeanVec off. The
-        # svs_variant dispatch input narrows this to one leg; every other
-        # event (inputs.svs_variant is null) runs both.
-        include: ${{ fromJSON(inputs.svs_variant == 'stock' && '[{"svs_variant":"stock","svs_lvq_leanvec":"ON"}]' || inputs.svs_variant == 'open-core' && '[{"svs_variant":"open-core","svs_lvq_leanvec":"OFF"}]' || '[{"svs_variant":"stock","svs_lvq_leanvec":"ON"},{"svs_variant":"open-core","svs_lvq_leanvec":"OFF"}]') }}
+        # stock: the same prebuilt x86-64 SVS release the x86 workflow
+        # downloads (expected to fail on aarch64, recorded as evidence).
+        # open-core: SVS built from source at SVS_TAG with LVQ/LeanVec off,
+        # build_svs.sh's default on non-x86-64 hosts. The svs_variant dispatch
+        # input narrows this to one leg; every other event
+        # (inputs.svs_variant is null) runs both.
+        include: ${{ fromJSON(inputs.svs_variant == 'stock' && '[{"svs_variant":"stock","svs_from_source":"0"}]' || inputs.svs_variant == 'open-core' && '[{"svs_variant":"open-core","svs_from_source":"1"}]' || '[{"svs_variant":"stock","svs_from_source":"0"},{"svs_variant":"open-core","svs_from_source":"1"}]') }}
     runs-on: ubuntu-24.04-arm
     env:
       CC: gcc
       CXX: g++
       PG_CONFIGURE_EXTRA_ARGS: "--enable-tap-tests --enable-injection-points"
-      SVS_ENABLE_LVQ_LEANVEC: ${{ matrix.svs_lvq_leanvec }}
-      # Keep in sync with build-and-test.yml.
-      SVS_URL: "https://github.com/intel/ScalableVectorSearch/releases/download/nightly/svs-shared-library-nightly-2026-09-15-1529.tar.gz"
-      SVS_COMMIT: "1cd0df27c4bf54c4b963ad02112c873fba21a6ef"
+      SVS_BUILD_FROM_SOURCE: ${{ matrix.svs_from_source }}
     steps:
       - uses: actions/checkout@v4
 
@@ -67,7 +66,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: docs/build_guide/svs_install
-          key: svs-arm64-${{ matrix.svs_variant }}-${{ env.SVS_URL }}-${{ env.SVS_COMMIT }}-${{ hashFiles('docs/build_guide/config', 'docs/build_guide/build_svs.sh') }}-arm-v1
+          key: svs-arm64-${{ matrix.svs_variant }}-${{ hashFiles('docs/build_guide/config', 'docs/build_guide/build_svs.sh') }}-arm-v1
 
       - name: deps
         run: ci/build_and_test.sh deps
