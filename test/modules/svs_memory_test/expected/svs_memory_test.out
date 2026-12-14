@@ -459,7 +459,7 @@ SELECT svs_memory_reserve_build(100, 7, :build_ceiling - (10 * 1024 * 1024)::big
 
 SELECT svs_memory_reserve_build(200, 8, (20 * 1024 * 1024)::bigint, (1 * 1024 * 1024)::bigint);
 ERROR:  build of index 8 would exceed svs.max_build_memory
-DETAIL:  Requested 20971520 bytes against the 104857600 byte ceiling.
+DETAIL:  Requested 20971520 bytes against the 4294967296 byte ceiling.
 SELECT svs_memory_abort_build(100, 7);
  svs_memory_abort_build 
 ------------------------
@@ -553,7 +553,7 @@ SELECT svs_memory_abort_build(522, 1);
 
 SELECT svs_memory_reserve_build(522, 2, (:build_ceiling - :build_committed + 1)::bigint, 1024::bigint);
 ERROR:  build of index 2 would exceed svs.max_build_memory
-DETAIL:  Requested 104857601 bytes against the 104857600 byte ceiling.
+DETAIL:  Requested 4294967297 bytes against the 4294967296 byte ceiling.
 SELECT * FROM svs_memory_test_check_invariants();
  db_oid | violation 
 --------+-----------
@@ -1463,7 +1463,7 @@ SELECT svs_memory_admit_database(612, (1 * 1024 * 1024)::bigint);
 SELECT svs_memory_test_global_build_committed_bytes() AS build_committed_612 \gset
 SELECT svs_memory_reserve_build(612, 1, (:build_ceiling - :build_committed_612 + 1)::bigint, 1::bigint);
 ERROR:  build of index 1 would exceed svs.max_build_memory
-DETAIL:  Requested 104856577 bytes against the 104857600 byte ceiling.
+DETAIL:  Requested 4294966273 bytes against the 4294967296 byte ceiling.
 SELECT residency_bytes_committed = 0 AND build_bytes_committed = 0 AS counters_untouched_by_failed_reserve
   FROM svs_memory_read_stats(612);
  counters_untouched_by_failed_reserve 
@@ -2567,7 +2567,7 @@ SELECT svs_memory_reconcile_load(602, 1, (4 * 1024)::bigint);
 SELECT svs_memory_test_global_build_committed_bytes() AS build_committed_602 \gset
 SELECT svs_memory_reserve_build(602, 1, (:build_ceiling - :build_committed_602 + 1)::bigint, (1 * 1024)::bigint);
 ERROR:  build of index 1 would exceed svs.max_build_memory
-DETAIL:  Requested 104854529 bytes against the 104857600 byte ceiling.
+DETAIL:  Requested 4294964225 bytes against the 4294967296 byte ceiling.
 SELECT state, measured_bytes, prior_resident_bytes, owner_pid, build_peak_bytes
   FROM svs_memory_test_reservations(602);
   state   | measured_bytes | prior_resident_bytes | owner_pid | build_peak_bytes 
@@ -3374,7 +3374,7 @@ SELECT svs_memory_check_estimated_build_size((:build_ceiling / 16)::float8, 4);
 
 SELECT svs_memory_check_estimated_build_size((:build_ceiling / 16 + 1)::float8, 4);
 ERROR:  estimated build size exceeds svs.max_build_memory
-DETAIL:  Estimated 6553601 rows x 4 dimensions ~= 104857616 bytes against the 104857600 byte ceiling.
+DETAIL:  Estimated 268435457 rows x 4 dimensions ~= 4294967312 bytes against the 4294967296 byte ceiling.
 -- An unanalyzed table (reltuples <= 0) is not checked here.
 SELECT svs_memory_check_estimated_build_size(0, 999999999);
  svs_memory_check_estimated_build_size 

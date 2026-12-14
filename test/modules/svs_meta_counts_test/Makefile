@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: PostgreSQL
 
 MODULE_big = svs_meta_counts_test
-OBJS = svs_meta_counts_test.o vamanautils.o
+OBJS = svs_meta_counts_test.o vamanautils.o vamana_compression_rules.o
 
 EXTENSION = svs_meta_counts_test
 DATA = svs_meta_counts_test--1.0.sql

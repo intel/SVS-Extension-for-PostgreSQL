@@ -17,9 +17,15 @@
 #include "utils/array.h"
 #include "utils/builtins.h"
 
+#include "svs_memory.h"
 #include "svs_vector_buffer.h"
 
 PG_MODULE_MAGIC;
+
+void
+SvsMemoryCheckGrowthSize(uint64 requestedBytes)
+{
+}
 
 PGDLLEXPORT PG_FUNCTION_INFO_V1(svs_vector_buffer_test_run);
 Datum
