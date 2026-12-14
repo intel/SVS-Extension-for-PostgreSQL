@@ -91,10 +91,6 @@ my @exits    = ($log =~ /background worker "vamana launcher".*exited with exit c
 my @errors   = ($log =~ /column "restart_generation" does not exist/g);
 my @warnings = ($log =~ /vamana launcher: failed to read vamana_databases/g);
 
-diag("distinct launcher pids seen over 20 s: " . scalar(keys %pids));
-diag("launcher exit-code-1 lines: " . scalar(@exits));
-diag("'column does not exist' ERRORs: " . scalar(@errors));
-diag("'failed to read vamana_databases' WARNINGs: " . scalar(@warnings));
 
 cmp_ok(scalar(@errors), '>=', 1, 'the read genuinely fails (precondition established)');
 

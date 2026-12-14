@@ -204,7 +204,6 @@ sub log_since
 # T1: a single session's BEGIN/INSERT/ROLLBACK credits exactly its own
 # growth back; committed returns to its exact pre-transaction value.
 # ---------------------------------------------------------------------------
-diag("=== T1: single-session rollback credits its own growth exactly ===");
 {
     my ($c0, $r0) = committed_reclaimable();
 
@@ -221,8 +220,6 @@ diag("=== T1: single-session rollback credits its own growth exactly ===");
 
     my ($c1, $r1) = committed_reclaimable();
 
-    diag(sprintf("T1: c0=%d c_mid=%d growth=%d c1=%d r0=%d r1=%d",
-        $c0, $c_mid, $growth, $c1, $r0, $r1));
 
     is($c1, $c0, "T1: committed returns exactly to its pre-transaction value");
     is($r1, $r0 + $growth, "T1: reclaimable rises by exactly the growth the rollback credited back");
@@ -234,7 +231,6 @@ diag("=== T1: single-session rollback credits its own growth exactly ===");
 # dba's own reclaimable covers; a forced COMPACT in both brings them equal
 # (modulo the block-quantization gap this file does not silently paper over).
 # ---------------------------------------------------------------------------
-diag("=== T2: rollback-then-commit vs. a twin database's plain commit ===");
 {
     enroll_fresh_db('dba', 200, undef);
     enroll_fresh_db('dbb', 200, undef);
@@ -253,8 +249,6 @@ diag("=== T2: rollback-then-commit vs. a twin database's plain commit ===");
     my ($c_dba, $r_dba) = committed_reclaimable('dba');
     my ($c_dbb, $r_dbb) = committed_reclaimable('dbb');
 
-    diag(sprintf("T2 before compact: dba committed=%d reclaimable=%d, dbb committed=%d reclaimable=%d",
-        $c_dba, $r_dba, $c_dbb, $r_dbb));
 
     cmp_ok($c_dba, '<=', $c_dbb,
         "T2: a churned-then-settled dba never shows more committed than a plain commit");
@@ -277,8 +271,6 @@ diag("=== T2: rollback-then-commit vs. a twin database's plain commit ===");
     my ($c_dba2, $r_dba2) = committed_reclaimable('dba');
     my ($c_dbb2, $r_dbb2) = committed_reclaimable('dbb');
 
-    diag(sprintf("T2 after forced compact: dba committed=%d reclaimable=%d, dbb committed=%d reclaimable=%d",
-        $c_dba2, $r_dba2, $c_dbb2, $r_dbb2));
 
     is($r_dba2, 0, "T2: dba's reclaimable is 0 after a forced compact");
     if ($c_dba2 == $c_dbb2)
@@ -300,7 +292,6 @@ diag("=== T2: rollback-then-commit vs. a twin database's plain commit ===");
 # T4: SAVEPOINT; INSERT; ROLLBACK TO; INSERT; COMMIT -- the subtransaction's
 # growth is credited at ROLLBACK TO, and the later COMMIT does not move it.
 # ---------------------------------------------------------------------------
-diag("=== T4: ROLLBACK TO SAVEPOINT credits that subtransaction's growth ===");
 {
     # Note on the assertions below: committed and reclaimable are sampled from
     # a *separate* session than the one holding the open transaction, so a
@@ -333,8 +324,6 @@ diag("=== T4: ROLLBACK TO SAVEPOINT credits that subtransaction's growth ===");
 
     my ($c1, $r1) = committed_reclaimable();
 
-    diag(sprintf("T4: c0=%d r0=%d c_mid=%d r_mid=%d c_rb=%d r_rb=%d c1=%d r1=%d",
-        $c0, $r0, $c_mid, $r_mid, $c_rb, $r_rb, $c1, $r1));
 
     is($c_rb + $r_rb, $c_mid + $r_mid,
         "T4: ROLLBACK TO moves bytes from committed to reclaimable without changing their sum");
@@ -346,7 +335,6 @@ diag("=== T4: ROLLBACK TO SAVEPOINT credits that subtransaction's growth ===");
 # T5: nested savepoints plus RELEASE, then a top-level ROLLBACK -- total
 # credit equals total growth, credited exactly once, no underflow WARNING.
 # ---------------------------------------------------------------------------
-diag("=== T5: nested savepoints + RELEASE, credited once at top-level ROLLBACK ===");
 {
     my ($c0, $r0) = committed_reclaimable();
     my $log_pos = length($node->log_content());
@@ -369,7 +357,6 @@ diag("=== T5: nested savepoints + RELEASE, credited once at top-level ROLLBACK =
     my ($c1, $r1) = committed_reclaimable();
     my $log = log_since($log_pos);
 
-    diag(sprintf("T5: c0=%d r0=%d c_mid=%d r_mid=%d c1=%d r1=%d", $c0, $r0, $c_mid, $r_mid, $c1, $r1));
 
     # See T4's comment: conservation, not an exact baseline/growth match, is
     # the robust invariant once an index has prior undo history.
@@ -385,7 +372,6 @@ diag("=== T5: nested savepoints + RELEASE, credited once at top-level ROLLBACK =
 # generation; a ROLLBACK sampled against the old generation credits
 # nothing, and the counter is left at (at least) the fresh reload figure.
 # ---------------------------------------------------------------------------
-diag("=== T6: stale generation after a worker restart credits nothing ===");
 {
     my $old_pid = get_worker_pid('postgres');
 
@@ -412,7 +398,6 @@ diag("=== T6: stale generation after a worker restart credits nothing ===");
     my ($c1, $r1) = committed_reclaimable();
     my $log = log_since($log_pos);
 
-    diag(sprintf("T6: c_reload=%d r_reload=%d c1=%d r1=%d", $c_reload, $r_reload, $c1, $r1));
 
     is($r1, 0, "T6: reclaimable is 0 -- the stale-generation ROLLBACK credited nothing");
     cmp_ok($c1, '>=', $c_reload, "T6: committed is at least the fresh reload measurement");
@@ -423,7 +408,6 @@ diag("=== T6: stale generation after a worker restart credits nothing ===");
 # T7: pg_terminate_backend on the inserting session still runs the FATAL
 # abort path and credits the growth, same as an ordinary ROLLBACK.
 # ---------------------------------------------------------------------------
-diag("=== T7: pg_terminate_backend still credits the growth via the FATAL path ===");
 {
     my ($c0, $r0) = committed_reclaimable();
 
@@ -452,7 +436,6 @@ diag("=== T7: pg_terminate_backend still credits the growth via the FATAL path =
     ($c1, $r1) = committed_reclaimable();
     eval { $a->quit };
 
-    diag(sprintf("T7: c0=%d r0=%d c_mid=%d r_mid=%d c1=%d r1=%d", $c0, $r0, $c_mid, $r_mid, $c1, $r1));
 
     # See T4's comment: conservation, not an exact baseline/growth match, is
     # the robust invariant once an index has prior undo history.
@@ -467,7 +450,6 @@ diag("=== T7: pg_terminate_backend still credits the growth via the FATAL path =
 # between the two counters); committed never dips below the pre-test
 # baseline.
 # ---------------------------------------------------------------------------
-diag("=== T10: interleaved commit and abort move bytes, not totals ===");
 {
     my ($c0, $r0) = committed_reclaimable();
 
@@ -490,7 +472,6 @@ diag("=== T10: interleaved commit and abort move bytes, not totals ===");
 
     my ($c1, $r1) = committed_reclaimable();
 
-    diag(sprintf("T10: c0=%d r0=%d c_mid=%d r_mid=%d c1=%d r1=%d", $c0, $r0, $c_mid, $r_mid, $c1, $r1));
 
     is($c1 + $r1, $c_mid + $r_mid,
         "T10: committed+reclaimable is unchanged by A's abort (bytes move, totals do not)");
@@ -510,7 +491,6 @@ diag("=== T10: interleaved commit and abort move bytes, not totals ===");
 # No loop is refused; reclaimable never exceeds the cap for long; the
 # owner's own committed INSERT still succeeds afterward.
 # ---------------------------------------------------------------------------
-diag("=== T3: INSERT-only attacker cannot exhaust a tightly pinned budget ===");
 {
     enroll_fresh_db('attack_db', 50, 1);
     $node->safe_psql('attack_db', "CREATE ROLE attacker LOGIN;");
@@ -547,8 +527,6 @@ diag("=== T3: INSERT-only attacker cannot exhaust a tightly pinned budget ===");
         $max_reclaimable_seen = $r if $r > $max_reclaimable_seen;
     }
 
-    diag(sprintf("T3: cap=%d max_reclaimable_seen=%d refused=%d",
-        $cap, $max_reclaimable_seen, $refused));
 
     ok(!$refused, "T3: no batch of the attack loop was refused for exceeding the residency budget");
     # A generous slack factor over the strict cap: the credit that pushes a
@@ -585,7 +563,6 @@ diag("=== T3: INSERT-only attacker cannot exhaust a tightly pinned budget ===");
 # svs.compact_threshold_pct to 100 for one session documents the opt-out:
 # no credit is given at all, same as today's (pre-fix) behavior.
 # ---------------------------------------------------------------------------
-diag("=== T8: a rollback over the cap forces a COMPACT; pct=100 opts out ===");
 {
     # 20MB budget (cap = 10% = ~2MB). Empirically against this build (see the
     # session that wrote this test), growing a 50-row seed index by 12,000
@@ -606,7 +583,6 @@ diag("=== T8: a rollback over the cap forces a COMPACT; pct=100 opts out ===");
     $b1->quit;
 
     my ($c1, $r1) = committed_reclaimable('tightdb');
-    diag(sprintf("T8: c0=%d r0=%d c_mid=%d r_mid=%d c1=%d r1=%d", $c0, $r0, $c_mid, $r_mid, $c1, $r1));
 
     is($r1, 0, "T8: a rollback over the cap triggers its own COMPACT, reclaimable back to 0");
     cmp_ok($c1, '<=', $c0 + 65536,
@@ -628,7 +604,6 @@ diag("=== T8: a rollback over the cap forces a COMPACT; pct=100 opts out ===");
     $b2->quit;
 
     my ($c3, $r3) = committed_reclaimable('tightdb');
-    diag(sprintf("T8b: c2=%d c_mid2=%d c3=%d r2=%d r3=%d", $c2, $c_mid2, $c3, $r2, $r3));
 
     is($r3, $r2, "T8b: with compact_threshold_pct=100, reclaimable is untouched (no credit at all)");
     is($c3, $c_mid2, "T8b: with compact_threshold_pct=100, committed stays at the grown figure");
@@ -639,7 +614,6 @@ diag("=== T8: a rollback over the cap forces a COMPACT; pct=100 opts out ===");
 # index, with no later insert needed -- the rollback's own undo-driven
 # DELETE/CONSOLIDATE operations trip the checkpoint themselves.
 # ---------------------------------------------------------------------------
-diag("=== T9: a below-cap rollback is reclaimed by the next checkpoint ===");
 {
     $node->safe_psql('postgres', "ALTER SYSTEM SET svs.checkpoint_operations = 1;");
     $node->safe_psql('postgres', "SELECT pg_reload_conf();");
@@ -658,7 +632,6 @@ diag("=== T9: a below-cap rollback is reclaimed by the next checkpoint ===");
     $node->wait_for_log(qr/checkpoint complete/, $log_pos);
 
     my ($c1, $r1) = committed_reclaimable();
-    diag(sprintf("T9: c0=%d c1=%d r0=%d r1=%d", $c0, $c1, $r0, $r1));
 
     is($r1, 0, "T9: the checkpoint's own compaction reconciled reclaimable to 0, no later insert needed");
     cmp_ok($c1, '<=', $c0 + 65536,
@@ -678,7 +651,6 @@ diag("=== T9: a below-cap rollback is reclaimed by the next checkpoint ===");
 # measurement before re-throwing, so the failed checkpoint's own log line is
 # enough -- no further insert should be needed to see correct figures.
 # ---------------------------------------------------------------------------
-diag("=== T11: a checkpoint failing after SVS has already compacted reconciles immediately ===");
 SKIP: {
     skip "server not built with --enable-injection-points", 3
         unless ($ENV{enable_injection_points} // 'no') eq 'yes';
@@ -713,7 +685,6 @@ SKIP: {
     $node->safe_psql('postgres', "SELECT pg_reload_conf();");
 
     my ($c1, $r1) = committed_reclaimable();
-    diag(sprintf("T11: c0=%d r0=%d c1=%d r1=%d", $c0, $r0, $c1, $r1));
 
     is($r1, 0,
         "T11: reclaimable is already reconciled to 0 right after the failed checkpoint, no later insert needed");

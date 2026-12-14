@@ -94,7 +94,6 @@ sub row_count
 # ===========================================================================
 # Cases 1-5, 7: single database, cap lowered to $CAP for the session.
 # ===========================================================================
-diag("=== Cases 1-5, 7: core cap enforcement on one database ===");
 
 my $worker_pid = enroll_fresh_db('undocap', 10, undef);
 
@@ -188,7 +187,6 @@ my $worker_pid = enroll_fresh_db('undocap', 10, undef);
 # residency budget still hits the (same, small) undo cap first, and
 # residency_bytes_committed at the error is far under that larger budget.
 # ===========================================================================
-diag("=== Case 6: cap fires independently of a much larger residency budget ===");
 
 enroll_fresh_db('undocap_bigbudget', 10, 400);
 
@@ -220,7 +218,6 @@ cmp_ok($committed + 0, '<', ($limit + 0) * 0.5,
 # ===========================================================================
 # Case 8: GUC bounds and privilege.
 # ===========================================================================
-diag("=== Case 8: svs.undo_log_max_entries range bounds and privilege ===");
 
 {
     my ($rc, $out, $err) =

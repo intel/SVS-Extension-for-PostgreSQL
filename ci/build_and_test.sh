@@ -23,6 +23,7 @@
 #                   (WERROR=1)
 #   build-modules   build and install every test/modules/*/ PGXS module
 #   hardening-check verify the SDL429 protections in the installed svs.so
+#   test-modules    run 'make installcheck' in each test/modules/*/ with a REGRESS target
 #   test-sql        start a server with ci/test_server.conf and run 'make installcheck'
 #   test-tap        run 'make prove_installcheck'
 #   all             run every step above in order
@@ -205,6 +206,38 @@ step_test_sql() {
 	trap - EXIT
 }
 
+step_test_modules() {
+	banner "test-modules: make installcheck in test/modules/*"
+	load_config
+	if [ ! -x "${PG_CONFIG}" ]; then
+		echo "pg_config not found at ${PG_CONFIG}; run build-postgres first" >&2
+		exit 1
+	fi
+	trap stop_server EXIT
+	start_server "${SCRIPT_DIR}/test_server.conf"
+	export PATH="${PGSQL_INSTALL_DIR}/bin:${PATH}"
+	export PGPORT="${PG_PORT}"
+	export PGHOST=localhost
+	export PGUSER=postgres
+	local failed=0
+	for moddir in "${REPO_ROOT}"/test/modules/*/; do
+		local name
+		name="$(basename "${moddir}")"
+		if ! grep -q '^REGRESS' "${moddir}/Makefile"; then
+			echo "  skipping ${name}: no REGRESS target"
+			continue
+		fi
+		echo "  testing module: ${name}"
+		"${PGSQL_INSTALL_DIR}/bin/psql" -v ON_ERROR_STOP=1 -c \
+			"DROP DATABASE IF EXISTS contrib_regression WITH (FORCE);" postgres
+		make -C "${moddir}" installcheck \
+			PG_CONFIG="${PG_CONFIG}" SVS_INSTALL="${SVS_INSTALL_DIR}" PGPORT="${PG_PORT}" || failed=1
+	done
+	stop_server
+	trap - EXIT
+	return "${failed}"
+}
+
 step_test_tap() {
 	banner "test-tap: make prove_installcheck"
 	load_config
@@ -225,6 +258,7 @@ step_all() {
 	step_build_extension
 	step_build_modules
 	step_hardening_check
+	step_test_modules
 	step_test_sql
 	step_test_tap
 }
@@ -239,10 +273,11 @@ case "${cmd}" in
 	build-modules) step_build_modules ;;
 	hardening-check) step_hardening_check ;;
 	test-sql) step_test_sql ;;
+	test-modules) step_test_modules ;;
 	test-tap) step_test_tap ;;
 	all) step_all ;;
 	*)
-		echo "usage: $0 {deps|build-postgres|build-svs|build-pgvector|build-extension|build-modules|hardening-check|test-sql|test-tap|all}" >&2
+		echo "usage: $0 {deps|build-postgres|build-svs|build-pgvector|build-extension|build-modules|hardening-check|test-sql|test-modules|test-tap|all}" >&2
 		exit 1
 		;;
 esac

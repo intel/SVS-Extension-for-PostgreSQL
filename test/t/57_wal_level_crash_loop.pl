@@ -65,8 +65,6 @@ my $log = substr($node->log_content(), $log_pos);
 my @launcher_fatals = ($log =~ /vamana launcher requires wal_level = logical/g);
 my @worker_fatals = ($log =~ /vamana background worker requires wal_level/g);
 
-diag("launcher wal_level FATALs in 6 s: " . scalar(@launcher_fatals));
-diag("per-database worker wal_level FATALs in 6 s: " . scalar(@worker_fatals));
 
 cmp_ok(scalar(@launcher_fatals), '>=', 1,
     'the launcher does refuse to run, with a message naming wal_level');
@@ -84,8 +82,6 @@ is(scalar(@worker_fatals), 0,
     my @launcher_lines = grep { /vamana launcher/ } split(/\n/, $log);
     my @naming_wal = grep { /wal_level/ } @launcher_lines;
 
-    diag("launcher log lines mentioning wal_level: " . scalar(@naming_wal));
-    diag("launcher log lines total: " . scalar(@launcher_lines));
 
     cmp_ok(scalar(@naming_wal), '>=', 1,
         'the launcher log attributes the refusal to wal_level, so an '
