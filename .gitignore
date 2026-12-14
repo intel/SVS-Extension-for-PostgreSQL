@@ -1,6 +1,7 @@
 /dist/
 /log/
 /results/
+/test/modules/*/results/
 /tmp_check/
 /sql/vector--?.?.?.sql
 regression.*
