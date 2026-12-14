@@ -85,6 +85,7 @@ for my $batch (1 .. 3)
     $rows += 5;
     sleep(10);
     my $cf = slot_confirmed_flush();
+    note("batch $batch inserted (heap=$rows), 10s later confirmed_flush_lsn='$cf'");
 }
 
 ok(slot_confirmed_flush() eq '',
@@ -113,6 +114,8 @@ for (1 .. 120)
     usleep(500_000);
 }
 is($total, $distinct, 'no duplicate TIDs after the crash');
+note("SEVERITY: heap=$rows (3 batches of 5 held under a blocker), "
+    . "post-crash total=$total distinct=$distinct");
 is($distinct, $rows,
     "all 3 batches inserted during the blocked window survive the crash");
 
@@ -162,6 +165,8 @@ for (1 .. 200)    # up to 20s
     }
     usleep(100_000);
 }
+note("TIMING: no-blocker window from CREATE INDEX return to confirmed_flush_lsn "
+    . "becoming non-null: " . ($became_consistent ? sprintf("%.2fs", $elapsed) : "did not become consistent within 20s"));
 ok($became_consistent, 'slot reaches consistency within 20s with no blocker');
 
 $node2->stop;

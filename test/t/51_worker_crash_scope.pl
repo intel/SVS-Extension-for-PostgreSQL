@@ -125,6 +125,7 @@ sub get_search_slot_pid
 # ---------------------------------------------------------------------------
 # Case 1 (contained, x3): pg_terminate_backend on dba's worker.
 # ---------------------------------------------------------------------------
+note("=== Case 1: pg_terminate_backend on dba worker (contained, expected) ===");
 for my $run (1 .. 3)
 {
     my $dbb_session = $node->background_psql('dbb');
@@ -174,6 +175,7 @@ my %sig_map = (SEGV => SIGSEGV, ABRT => SIGABRT, KILL => SIGKILL);
 
 for my $sig_name (qw(SEGV ABRT KILL))
 {
+    note("=== Case 2 (${sig_name}): signal on dba worker (expected cluster-wide) ===");
 
     my $dbb_session = $node->background_psql('dbb');
     my $dbb_client_pid = $dbb_session->query_safe("SELECT pg_backend_pid();");
@@ -226,6 +228,10 @@ for my $sig_name (qw(SEGV ABRT KILL))
         }
     }
 
+    note(sprintf(
+        "%s: signal_msg=%d cluster_wide_msg=%d reinit_msg=%d dbb_dead=%d recovered=%d recover_elapsed=%.2fs",
+        $sig_name, $saw_signal_msg, $saw_cluster_wide, $saw_reinit, $dbb_dead,
+        $recovered, $recover_elapsed // -1));
 
     ok($saw_signal_msg, "$sig_name: postmaster logged a signal-terminated worker");
     ok($recovered, "$sig_name: cluster recovered and served a dbb query again");
@@ -249,6 +255,7 @@ for my $sig_name (qw(SEGV ABRT KILL))
 # ---------------------------------------------------------------------------
 # Case 3: SIGKILL a parked search-slot process for dba.
 # ---------------------------------------------------------------------------
+note("=== Case 3: SIGKILL a parked search-slot process (dba) ===");
 {
     my $slot_pid = get_search_slot_pid('dba');
     ok($slot_pid =~ /^\d+$/, "found a parked search-slot pid for dba ($slot_pid)");
@@ -285,6 +292,8 @@ for my $sig_name (qw(SEGV ABRT KILL))
             if (defined $ok && $ok =~ /^\d+$/) { $recovered = 1; last; }
         }
 
+        note(sprintf("search-slot SIGKILL: cluster_wide_msg=%d dbb_dead=%d recovered=%d",
+            $saw_cluster_wide, $dbb_dead, $recovered));
         ok($recovered, "search-slot SIGKILL: cluster recovered afterward");
 
         $results{search_slot_sigkill} = {
@@ -305,6 +314,7 @@ for my $sig_name (qw(SEGV ABRT KILL))
 # ---------------------------------------------------------------------------
 # Case 4: SIGKILL the launcher process.
 # ---------------------------------------------------------------------------
+note("=== Case 4: SIGKILL the launcher process ===");
 {
     my $launcher_pid = get_launcher_pid();
     ok($launcher_pid =~ /^\d+$/, "found launcher pid ($launcher_pid)");
@@ -336,6 +346,8 @@ for my $sig_name (qw(SEGV ABRT KILL))
         if (defined $ok && $ok =~ /^\d+$/) { $recovered = 1; last; }
     }
 
+    note(sprintf("launcher SIGKILL: cluster_wide_msg=%d dbb_dead=%d recovered=%d",
+        $saw_cluster_wide, $dbb_dead, $recovered));
     ok($recovered, "launcher SIGKILL: cluster recovered afterward");
 
     $results{launcher_sigkill} = {
@@ -345,5 +357,10 @@ for my $sig_name (qw(SEGV ABRT KILL))
     };
 }
 
+note("=== Summary table (case => affected) ===");
+for my $k (sort keys %results)
+{
+    note(sprintf("%-24s affected=%s", $k, $results{$k}->{affected}));
+}
 
 done_testing();
