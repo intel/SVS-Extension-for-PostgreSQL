@@ -94,6 +94,8 @@ jobs:
 
       - name: test-modules
         id: test_modules
+        env:
+          WORKDIR: ${{ github.workspace }}/ci/.workdir-modules
         run: |
           set +e
           ci/build_and_test.sh test-modules
@@ -122,7 +124,7 @@ jobs:
           ci/classify_assert_results.sh \
             "${{ steps.test_sql.outputs.exit_code }}" ci/.workdir/postgres.log \
             "${{ steps.test_tap.outputs.exit_code }}" /tmp/tap-output.log log \
-            "${{ steps.test_modules.outputs.exit_code }}" \
+            "${{ steps.test_modules.outputs.exit_code }}" ci/.workdir-modules/postgres.log \
             | tee /tmp/classification.txt
           classify_rc="${PIPESTATUS[0]}"
           pg_version="$(docs/build_guide/pgsql_install/bin/pg_config --version 2>/dev/null || echo unknown)"
@@ -150,6 +152,7 @@ jobs:
           name: assert-build-logs
           path: |
             ci/.workdir/postgres.log
+            ci/.workdir-modules/postgres.log
             /tmp/tap-output.log
             regression.diffs
             regression.out

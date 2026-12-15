@@ -14,7 +14,8 @@
 #
 # Usage:
 #   classify_assert_results.sh <sql-exit-code> <sql-log-file> \
-#       <tap-exit-code> <tap-output-file> <tap-log-dir> <modules-exit-code>
+#       <tap-exit-code> <tap-output-file> <tap-log-dir> \
+#       <modules-exit-code> <modules-log-file>
 #
 # Exit status: 0 if the run is clean or shows only the known trap (and its
 # direct fallout); 1 if anything else shows up. Prints a human-readable
@@ -28,6 +29,7 @@ TAP_EXIT="${3:?tap exit code required}"
 TAP_OUTPUT="${4:?tap output file required}"
 TAP_LOG_DIR="${5:?tap log dir required}"
 MODULES_EXIT="${6:?modules exit code required}"
+MODULES_LOG="${7:?modules log file required}"
 
 KNOWN_FILE="src/vamanacache.c"
 KNOWN_ASSERT='IsTransactionState()'
@@ -93,13 +95,14 @@ if [[ "${SQL_EXIT}" -ne 0 ]]; then
 	fi
 fi
 
-# --- C module regression run ---------------------------------------------
-# Module runs share the SQL run's server log, so traps are already counted
-# above; only a nonzero exit with no trap or signal needs its own finding.
+if [[ -f "${MODULES_LOG}" ]]; then
+	classify_log "${MODULES_LOG}" || true
+fi
+
 if [[ "${MODULES_EXIT}" -ne 0 ]]; then
-	if ! grep -qE "^TRAP:|was terminated by signal" "${SQL_LOG}" 2>/dev/null; then
+	if ! grep -qE "^TRAP:|was terminated by signal" "${MODULES_LOG}" 2>/dev/null; then
 		unexpected_count=$((unexpected_count + 1))
-		summary_lines+=("  UNEXPECTED (test failure): test-modules exited ${MODULES_EXIT} with no assertion trap or crash signal in ${SQL_LOG} -- a real regression diff, not a build/assert issue")
+		summary_lines+=("  UNEXPECTED (test failure): test-modules exited ${MODULES_EXIT} with no assertion trap or crash signal in ${MODULES_LOG} -- a real regression diff, not a build/assert issue")
 	fi
 fi
 
