@@ -11,6 +11,7 @@
 #include "datatype/timestamp.h"
 #include "nodes/pg_list.h"
 #include "port/atomics.h"
+#include "storage/condition_variable.h"
 #include "storage/latch.h"
 #include "storage/lwlock.h"
 #include "storage/itemptr.h"
@@ -484,6 +485,13 @@ typedef struct VamanaWorkerShmemHeader
 	 */
 	uint64			totalResidencyCommittedGlobal;
 	uint64			totalBuildCommittedGlobal;
+
+	/*
+	 * Broadcast after totalBuildCommittedGlobal drops, so a backend waiting
+	 * in SvsMemoryReserveBuild for build memory rechecks the ceiling instead
+	 * of polling it.
+	 */
+	ConditionVariable buildMemoryReleasedCV;
 
 	/*
 	 * Cluster-wide last LSN and timestamp at which any vamana worker called

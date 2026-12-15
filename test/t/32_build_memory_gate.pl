@@ -28,8 +28,10 @@
 # it, that residency_bytes_committed never dips across the confirm/hand-off
 # boundary, that a residency budget admits exactly one of two competing
 # builds rather than both, and that svs.max_build_memory is a single
-# cluster-wide ceiling whose refusal never names the database or bytes of
-# whichever other build is holding it down.
+# cluster-wide ceiling whose refusal, with svs.build_memory_wait_timeout_ms
+# set to 0, is immediate and never names the database or bytes of whichever
+# other build is holding it down.  82_build_memory_wait.pl covers the
+# default, waiting behaviour.
 
 use strict;
 use warnings FATAL => 'all';
@@ -664,8 +666,9 @@ sub wake_build
 
 # ---------------------------------------------------------------------------
 # svs.max_build_memory is one cluster-wide ceiling, not a per-database one:
-# a build in database Y can be refused by a build in database X that is
-# still holding its own peak, and Y's refusal must name the GUC without
+# with waiting disabled (svs.build_memory_wait_timeout_ms = 0), a build in
+# database Y is refused at once by a build in database X that is still
+# holding its own peak, and Y's refusal must name the GUC without
 # leaking X's identity or committed bytes -- an unprivileged user in Y has
 # no business right to either.  SvsMemoryReserveBuild's own message prints
 # only the failing relid (Y's own), the bytes Y itself requested, and the
@@ -725,8 +728,10 @@ sub wake_build
 	$node->safe_psql('postgres', "ALTER SYSTEM SET svs.max_build_memory = '${ceiling_mb}MB';");
 	$node->reload;
 
-	my ($ret_y, $stdout_y, $stderr_y) = $node->psql('gate_ceiling_y',
-		"CREATE INDEX ceiling_y_idx ON ceiling_y_tbl USING vamana (c1 vector_l2_ops);");
+	my ($ret_y, $stdout_y, $stderr_y) = $node->psql('gate_ceiling_y', qq(
+		SET svs.build_memory_wait_timeout_ms = 0;
+		CREATE INDEX ceiling_y_idx ON ceiling_y_tbl USING vamana (c1 vector_l2_ops);
+	));
 	isnt($ret_y, 0,
 		'ceiling_hygiene: Y is refused once X\'s buildPeak already fills the lowered global ceiling');
 	like($stderr_y, qr/svs\.max_build_memory/,

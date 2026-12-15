@@ -39,15 +39,16 @@
    - 9.6 [Error: LeanVec compression is not supported on this CPU / LVQ compression is not supported on this CPU](#96-error-leanvec-compression-is-not-supported-on-this-cpu--lvq-compression-is-not-supported-on-this-cpu)
    - 9.7 [Error: value X out of bounds for option "compression_type"](#97-error-value-x-out-of-bounds-for-option-compression_type)
    - 9.8 [Error: insert into index "X" would exceed svs.undo_log_max_entries](#98-error-insert-into-index-x-would-exceed-svsundo_log_max_entries)
-   - 9.9 [Symptom: unexpected recall with large leanvec_dims](#99-symptom-unexpected-recall-with-large-leanvec_dims)
-   - 9.10 [Symptom: new rows not appearing in search results after INSERT](#910-symptom-new-rows-not-appearing-in-search-results-after-insert)
-   - 9.11 [Symptom: low recall after compression](#911-symptom-low-recall-after-compression)
-   - 9.12 [Symptom: slow first query after restart](#912-symptom-slow-first-query-after-restart)
-   - 9.13 [Symptom: INSERT does not appear in a SELECT from another session](#913-symptom-insert-does-not-appear-in-a-select-from-another-session)
-   - 9.14 [Symptom: SELECT returns fewer than LIMIT rows after many DELETEs](#914-symptom-select-returns-fewer-than-limit-rows-after-many-deletes)
-   - 9.15 [Symptom: INSERT throughput drops at high concurrency](#915-symptom-insert-throughput-drops-at-high-concurrency)
-   - 9.16 [Warning: SVSAddPoints failure in server log](#916-warning-svsaddpoints-failure-in-server-log)
-   - 9.17 [Warning: vamana index "X": background worker unavailable; dead vector removal skipped during VACUUM](#917-warning-vamana-index-x-background-worker-unavailable-dead-vector-removal-skipped-during-vacuum)
+   - 9.9 [Error: build of index N would exceed svs.max_build_memory](#99-error-build-of-index-n-would-exceed-svsmax_build_memory)
+   - 9.10 [Symptom: unexpected recall with large leanvec_dims](#910-symptom-unexpected-recall-with-large-leanvec_dims)
+   - 9.11 [Symptom: new rows not appearing in search results after INSERT](#911-symptom-new-rows-not-appearing-in-search-results-after-insert)
+   - 9.12 [Symptom: low recall after compression](#912-symptom-low-recall-after-compression)
+   - 9.13 [Symptom: slow first query after restart](#913-symptom-slow-first-query-after-restart)
+   - 9.14 [Symptom: INSERT does not appear in a SELECT from another session](#914-symptom-insert-does-not-appear-in-a-select-from-another-session)
+   - 9.15 [Symptom: SELECT returns fewer than LIMIT rows after many DELETEs](#915-symptom-select-returns-fewer-than-limit-rows-after-many-deletes)
+   - 9.16 [Symptom: INSERT throughput drops at high concurrency](#916-symptom-insert-throughput-drops-at-high-concurrency)
+   - 9.17 [Warning: SVSAddPoints failure in server log](#917-warning-svsaddpoints-failure-in-server-log)
+   - 9.18 [Warning: vamana index "X": background worker unavailable; dead vector removal skipped during VACUUM](#918-warning-vamana-index-x-background-worker-unavailable-dead-vector-removal-skipped-during-vacuum)
 10. [Appendix: Vamana vs. HNSW Comparison](#10-appendix-vamana-vs-hnsw-comparison)
 11. [Reference: Parameter Summary](#11-reference-parameter-summary)
 
@@ -1145,22 +1146,27 @@ A `CREATE INDEX`/`REINDEX` that hits this directly on the backend shows the full
 **Cause:** The current transaction has recorded `svs.undo_log_max_entries` undo entries (one per Vamana index insert, entries from a subtransaction rolled back with `ROLLBACK TO SAVEPOINT` are removed from the count, provided the worker is available) and the next insert would exceed it. This is a dedicated, budget-independent cap on per-transaction undo memory, separate from `svs.max_residency_memory`.  
 **Fix:** Commit in smaller batches, or have a superuser raise `svs.undo_log_max_entries` for the session (`SET svs.undo_log_max_entries = ...`) or cluster-wide (`postgresql.conf` + reload).
 
-### 9.9 Symptom: unexpected recall with large `leanvec_dims`
+### 9.9 Error: `build of index N would exceed svs.max_build_memory`
+
+**Cause:** The build's estimated peak memory, added to the peaks of every other `CREATE INDEX`/`REINDEX` in progress in any database, exceeds `svs.max_build_memory`, a single cluster-wide ceiling. A build that would fit once others finish first waits for them (wait event `SvsBuildMemory` in `pg_stat_activity`) for up to `svs.build_memory_wait_timeout_ms`; the error means that wait expired, was disabled, or the build's own peak is larger than the whole ceiling. A waiting build has no share of `svs.max_build_memory` reserved, but it keeps the vectors it has already read from the table, its index builder and its table locks while it waits, outside the ceiling. It can be cancelled, and `statement_timeout` also ends the wait. Waiting builds are not queued: each release wakes all of them and the first one that fits proceeds, so a large build can wait the full timeout behind smaller ones. The wait is cluster-wide: a database whose builds keep the pool full can still delay another database's build up to the timeout.  
+**Fix:** Retry once concurrent builds finish, raise `svs.build_memory_wait_timeout_ms` for the session, or raise `svs.max_build_memory` (`postgresql.conf` + reload). If the `DETAIL` shows the requested bytes alone exceed the ceiling, only raising `svs.max_build_memory` helps.
+
+### 9.10 Symptom: unexpected recall with large `leanvec_dims`
 
 **Cause:** `leanvec_dims` is not validated against the actual vector dimension at index creation time. If you set `leanvec_dims` to a value ≥ your vector dimension, the SVS library will receive that value and may behave unexpectedly.
 **Fix:** Set `leanvec_dims` to a value strictly less than your vector dimension, or use `-1` for automatic (`dimensions / 2`).
 
-### 9.10 Symptom: new rows not appearing in search results after INSERT
+### 9.11 Symptom: new rows not appearing in search results after INSERT
 
 **Cause:** The database's worker must be running before it can accept inserts. If no worker is available, the backend returns an ERROR rather than silently dropping the insert. The two common reasons are: the database is not enabled in `vamana_databases`, or the worker is still starting after a restart.
 **Fix:** Confirm the database's worker is running (`SELECT worker_state FROM pg_stat_vamana_worker WHERE db_oid = (SELECT oid FROM pg_database WHERE datname = current_database())`) — if there is no row at all, the database is not enabled in `vamana_databases` (checking the row directly requires the table owner or a superuser, since `SELECT` on `vamana_databases` is not granted to `PUBLIC`). Ensure `shared_preload_libraries = 'svs'`. If the server just restarted, the first operation waits until the worker finishes startup (controlled by `svs.worker_startup_timeout_ms`); if the timeout is exceeded, increase it or investigate slow startup.
 
-### 9.11 Symptom: low recall after compression
+### 9.12 Symptom: low recall after compression
 
 **Cause:** Aggressive compression (small `leanvec_dims` or 4-bit quantization) can reduce recall.  
 **Fix:** Increase `search_window_size` at query time, or rebuild with less aggressive compression settings (larger `leanvec_dims`, or switch to 8-bit).
 
-### 9.12 Symptom: slow first query after restart
+### 9.13 Symptom: slow first query after restart
 
 **Cause:** Indexes load on demand, so the first query against a given index after a restart pays that index's load-and-replay cost. This is per index, not a single upfront load of the whole database.
 **Fix:** Warm the cache deliberately after the server is ready, rather than paying the cost on the first real query:
@@ -1171,7 +1177,7 @@ SELECT svs_warmup_database();   -- warm every Vamana index in this database
 SELECT svs_warmup_index('documents_vamana_idx');
 ```
 
-### 9.13 Symptom: INSERT does not appear in a SELECT from another session
+### 9.14 Symptom: INSERT does not appear in a SELECT from another session
 
 **Cause:** All inserts go through the worker synchronously — the inserting session blocks until the worker ACKs. If a SELECT in another session does not return the inserted row, the most likely cause is that this database's worker is not running.
 
@@ -1183,12 +1189,12 @@ WHERE db_oid = (SELECT oid FROM pg_database WHERE datname = current_database());
 
 **Fix:** ensure the database is enabled in `vamana_databases` and its `worker_state` is `running`. If the worker is running and rows are still missing, force a rebuild with `REINDEX INDEX CONCURRENTLY <idx>`.
 
-### 9.14 Symptom: SELECT returns fewer than `LIMIT` rows after many DELETEs
+### 9.15 Symptom: SELECT returns fewer than `LIMIT` rows after many DELETEs
 
 **Cause:** Deleted vectors are soft-deleted and filtered at query time. The returned count can be less than `k` until VACUUM runs consolidation.
 **Fix:** Run `VACUUM` to trigger consolidate. If underfill persists after VACUUM, check server logs for `SVS dynamic consolidate failed` or `BGW consolidate failed during vacuum cleanup` warnings. If consolidation keeps failing, run `REINDEX INDEX CONCURRENTLY <idx>`.
 
-### 9.15 Symptom: INSERT throughput drops at high concurrency
+### 9.16 Symptom: INSERT throughput drops at high concurrency
 
 **Cause:** One worker serves every Vamana index in a database, so writes are serialized per database inside the BGW. Throughput is bounded by single-threaded SVS add.
 
@@ -1196,12 +1202,12 @@ WHERE db_oid = (SELECT oid FROM pg_database WHERE datname = current_database());
 - Batch rows in multi-row `INSERT` statements from a single backend.
 - Splitting into partitions in the same database does not spread write load, because they share one worker. To scale writes, place independent datasets in separate databases (one worker each).
 
-### 9.16 Warning: `SVSAddPoints` failure in server log
+### 9.17 Warning: `SVSAddPoints` failure in server log
 
 **Cause:** SVS rejected the add. The INSERT fails with `ERROR: vamana worker insert failed: ...` and the statement aborts. The server log also has `WARNING: SVS dynamic add points failed`.  
 **Fix:** Read the SVS error text on the `DETAIL:` line that follows the WARNING. Correct the cause it names.
 
-### 9.17 Warning: `vamana index "X": background worker unavailable; dead vector removal skipped` during VACUUM
+### 9.18 Warning: `vamana index "X": background worker unavailable; dead vector removal skipped` during VACUUM
 
 **Cause:** VACUUM ran while the database's worker was not available (e.g., immediately after a server restart, or while the worker is backing off after a crash). Dead vectors accumulate in the index graph until the worker is running again and VACUUM runs again; this is a temporary recall-quality issue, not a correctness issue.  
 **Fix:** Verify the database is enabled and its `worker_state` is `running` (`pg_stat_vamana_worker`), then run `VACUUM` again. If the warning persists, check server logs for startup errors.
@@ -1291,6 +1297,7 @@ These GUCs are `PGC_POSTMASTER` only when `svs` is in `shared_preload_libraries`
 | `svs.worker_stop_timeout_ms` | `30000` | `0` | `600000` | Wait for a restarting worker to report stopped before giving up; does not force-kill |
 | `svs.max_slot_wal_size` | `10GB` | `64MB` | — | If WAL retained by the replication slot exceeds this, the slot is dropped and the index is rebuilt from the heap |
 | `svs.max_build_memory` | `4096MB` | `1MB` | — | Cluster-wide ceiling on the sum of every in-progress `CREATE INDEX`/`REINDEX` build's peak memory |
+| `svs.build_memory_wait_timeout_ms` | `60000` | `0` | — | How long a `CREATE INDEX`/`REINDEX` that does not fit under `svs.max_build_memory` alongside other in-progress builds waits for them to finish before it is refused; 0 = refuse at once. Settable per session. A build whose own peak exceeds the ceiling is refused at once regardless |
 | `svs.max_residency_memory` | `100MB` | `1MB` | — | Cluster-wide ceiling on the sum of every database's resolved residency budget; checked at `vamana_databases` enrollment |
 | `svs.default_residency_memory` | `100MB` | `1MB` | — | Residency budget for a database whose `vamana_databases.residency_memory` is `NULL`; independent of `svs.max_residency_memory` |
 | `svs.max_search_work_mem` | `100MB` | `1MB` | — | Cluster-wide ceiling on the sum of every database's resolved search-scratch budget; checked as a catalog aggregate at `vamana_databases` insert/update time |

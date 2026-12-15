@@ -23,11 +23,13 @@
 
 #include "commands/dbcommands.h"
 #include "miscadmin.h"
+#include "storage/condition_variable.h"
 #include "storage/proc.h"
 #include "storage/procarray.h"
 #include "utils/backend_status.h"
 #include "utils/errcodes.h"
 #include "utils/timestamp.h"
+#include "utils/wait_event.h"
 
 #include "svs_memory.h"
 #include "vamanaworker.h"
@@ -37,6 +39,7 @@ int			vamana_max_residency_memory_mb = 100;
 int			vamana_default_residency_memory_mb = 100;
 int			vamana_max_search_work_mem_mb = 100;
 int			vamana_default_search_work_mem_mb = 100;
+int			vamana_build_memory_wait_timeout_ms = 60000;
 
 static inline uint64
 BuildMemoryCeilingBytes(void)
@@ -367,6 +370,8 @@ SubtractGlobalBuildCommitted(uint64 amount)
 	LWLockAcquire(header->lock, LW_EXCLUSIVE);
 	SubtractFloored(&header->totalBuildCommittedGlobal, amount, "a build peak");
 	LWLockRelease(header->lock);
+
+	ConditionVariableBroadcast(&header->buildMemoryReleasedCV);
 }
 
 uint64
@@ -476,8 +481,13 @@ SvsMemoryRestoreResidencyBudget(Oid dbOid, uint64 priorBudget)
 	LWLockRelease(&entry->memLock);
 }
 
-void
-SvsMemoryReserveBuild(Oid dbOid, Oid relid, uint64 buildPeak, uint64 residencyEstimate)
+/*
+ * One attempt at SvsMemoryReserveBuild's reservation. Returns false, with no
+ * counter or reservation changed, only when the global build ceiling has no
+ * room for buildPeak; every other rejection raises its own ERROR.
+ */
+static bool
+TryReserveBuild(Oid dbOid, Oid relid, uint64 buildPeak, uint64 residencyEstimate)
 {
 	VamanaWorkerShmem *entry = LookupEntryOrError(dbOid);
 	SvsMemReservation *existing;
@@ -557,12 +567,7 @@ SvsMemoryReserveBuild(Oid dbOid, Oid relid, uint64 buildPeak, uint64 residencyEs
 		if (!isRebuild)
 			FreeReservation(reservation);
 		LWLockRelease(&entry->memLock);
-		ereport(ERROR,
-				(errcode(ERRCODE_OUT_OF_MEMORY),
-				 errmsg("build of index %u would exceed svs.max_build_memory", relid),
-				 errdetail("Requested %llu bytes against the %llu byte ceiling.",
-						   (unsigned long long) buildPeak,
-						   (unsigned long long) BuildMemoryCeilingBytes())));
+		return false;
 	}
 
 	entry->buildBytesCommitted += buildPeak;
@@ -580,6 +585,70 @@ SvsMemoryReserveBuild(Oid dbOid, Oid relid, uint64 buildPeak, uint64 residencyEs
 	reservation->state = isRebuild ? SVS_MEM_REBUILDING : SVS_MEM_RESERVED;
 
 	LWLockRelease(&entry->memLock);
+
+	return true;
+}
+
+static uint32
+BuildMemoryWaitEvent(void)
+{
+	static uint32 waitEventInfo = 0;
+
+	if (waitEventInfo == 0)
+		waitEventInfo = WaitEventExtensionNew("SvsBuildMemory");
+
+	return waitEventInfo;
+}
+
+void
+SvsMemoryReserveBuild(Oid dbOid, Oid relid, uint64 buildPeak, uint64 residencyEstimate)
+{
+	VamanaWorkerShmemHeader *header = VamanaWorkerHeader();
+	int			waitMs = 0;
+	uint32		waitEvent = 0;
+	TimestampTz deadline = 0;
+
+	/*
+	 * Only a client backend waits for other builds to release memory: the
+	 * worker's demand rebuild shares this gate, and the worker must never
+	 * block. A peak larger than the whole ceiling can never fit, so waiting
+	 * for it would only delay the same refusal. A backend reloads GUCs only
+	 * between statements, so the ceiling cannot change during the wait.
+	 */
+	if (AmRegularBackendProcess() && buildPeak <= BuildMemoryCeilingBytes())
+		waitMs = vamana_build_memory_wait_timeout_ms;
+
+	if (waitMs > 0)
+	{
+		deadline = TimestampTzPlusMilliseconds(GetCurrentTimestamp(), waitMs);
+		waitEvent = BuildMemoryWaitEvent();
+		ConditionVariablePrepareToSleep(&header->buildMemoryReleasedCV);
+	}
+
+	while (!TryReserveBuild(dbOid, relid, buildPeak, residencyEstimate))
+	{
+		long		remainingMs = 0;
+
+		if (waitMs > 0)
+			remainingMs = TimestampDifferenceMilliseconds(GetCurrentTimestamp(),
+														  deadline);
+
+		if (remainingMs <= 0)
+			ereport(ERROR,
+					(errcode(ERRCODE_OUT_OF_MEMORY),
+					 errmsg("build of index %u would exceed svs.max_build_memory", relid),
+					 errdetail("Requested %llu bytes against the %llu byte ceiling.",
+							   (unsigned long long) buildPeak,
+							   (unsigned long long) BuildMemoryCeilingBytes()),
+					 waitMs > 0 ?
+					 errhint("Other builds held svs.max_build_memory for longer than svs.build_memory_wait_timeout_ms (%d ms). Retry after they finish, or raise either setting.",
+							 waitMs) : 0));
+
+		(void) ConditionVariableTimedSleep(&header->buildMemoryReleasedCV,
+										   remainingMs, waitEvent);
+	}
+
+	ConditionVariableCancelSleep();
 }
 
 void

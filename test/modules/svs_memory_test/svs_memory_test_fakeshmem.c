@@ -65,6 +65,14 @@ EnsureFakeHeaderInitialized(void)
 	fakeHeader->lock = &fakeHeaderLock;
 	fakeHeader->numSlots = SVS_MEMORY_TEST_MAX_DATABASES;
 	fakeHeader->numActive = 0;
+	ConditionVariableInit(&fakeHeader->buildMemoryReleasedCV);
+
+	/*
+	 * Every reservation in this module is owned by the one test session, so
+	 * nothing could release build memory while it waited: a refused build
+	 * must refuse immediately, as it would with the GUC set to 0.
+	 */
+	vamana_build_memory_wait_timeout_ms = 0;
 
 	for (int i = 0; i < fakeHeader->numSlots; i++)
 		InitFakeEntry(&fakeHeader->slots[i]);
