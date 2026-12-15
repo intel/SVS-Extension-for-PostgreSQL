@@ -382,6 +382,16 @@ VamanaInit(void)
 							GUC_UNIT_MB,
 							NULL, NULL, NULL);
 
+	DefineCustomIntVariable("svs.build_memory_wait_timeout_ms",
+							"Milliseconds a build waits for svs.max_build_memory to have room",
+							"A build refused only because concurrent builds hold the ceiling waits "
+							"this long for them to release it. 0 refuses immediately.",
+							&vamana_build_memory_wait_timeout_ms,
+							60000, 0, INT_MAX,
+							PGC_USERSET,
+							GUC_UNIT_MS,
+							NULL, NULL, NULL);
+
 	DefineCustomIntVariable("svs.max_residency_memory",
 							"Cluster-wide ceiling on the sum of every database's resolved residency budget",
 							"Checked at config-time admission (vamana_databases enrollment), not at "

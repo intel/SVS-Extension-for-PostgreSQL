@@ -352,6 +352,7 @@ VamanaWorkerShmemStartup(void)
 		VamanaWorkerShmemHeaderPtr->numActive = 0;
 		pg_atomic_init_u64(&VamanaWorkerShmemHeaderPtr->lastRunningXactsLsn, 0);
 		pg_atomic_init_u64(&VamanaWorkerShmemHeaderPtr->lastRunningXactsEmitTs, 0);
+		ConditionVariableInit(&VamanaWorkerShmemHeaderPtr->buildMemoryReleasedCV);
 
 		for (int db = 0; db < max_vamana_databases; db++)
 			VamanaWorkerInitSlot(&VamanaWorkerShmemHeaderPtr->slots[db],
@@ -1247,6 +1248,13 @@ VamanaWorkerReleaseSlot(Oid dbOid)
 	}
 
 	LWLockRelease(VamanaWorkerShmemHeaderPtr->lock);
+
+	/*
+	 * Resetting the entry returned its build commitment to the global pool,
+	 * outside SubtractGlobalBuildCommitted. Wake builds waiting for room, and
+	 * those waiting on this database so they fail in LookupEntryOrError.
+	 */
+	ConditionVariableBroadcast(&VamanaWorkerShmemHeaderPtr->buildMemoryReleasedCV);
 }
 
 /*

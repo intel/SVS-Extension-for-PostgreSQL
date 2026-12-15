@@ -58,6 +58,13 @@ extern PGDLLIMPORT int vamana_max_search_work_mem_mb;
 extern PGDLLIMPORT int vamana_default_search_work_mem_mb;
 
 /*
+ * svs.build_memory_wait_timeout_ms, registered in VamanaInit: how long a
+ * build refused only by the global build ceiling waits for room. 0 refuses
+ * immediately.
+ */
+extern PGDLLIMPORT int vamana_build_memory_wait_timeout_ms;
+
+/*
  * Owned and registered by vamana.c; declared here too (rather than pulling
  * in the much heavier vamana.h, which test/modules/svs_memory_test compiles
  * this module without) because SvsMemoryCreditAbortedInserts reads it
@@ -221,6 +228,15 @@ extern void SvsMemoryRestoreResidencyBudget(Oid dbOid, uint64 priorBudget);
  * global build ceiling and residencyEstimate against dbOid's residency
  * budget, keyed by relid, owned by the calling backend. Errors on either
  * axis's rejection; neither counter changes on a rejected reservation.
+ *
+ * When only the global build ceiling lacks room, a client backend waits up
+ * to svs.build_memory_wait_timeout_ms for other builds to release theirs.
+ * The waiter holds no build-memory reservation, but its heavyweight locks,
+ * the vector buffer it already scanned and its SVS builder stay allocated,
+ * outside svs.max_build_memory, for the whole wait. The wait is cancellable
+ * and honors statement_timeout. Waiters are all woken on each release and
+ * the first to fit wins, so a large build can starve behind small ones until
+ * its timeout. The worker never waits.
  *
  * If relid already holds a RESIDENT reservation, this is a rebuild (REINDEX,
  * or a worker-restart rebuild of an index whose reservation survived the
