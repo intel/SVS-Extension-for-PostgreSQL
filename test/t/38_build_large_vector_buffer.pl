@@ -162,7 +162,7 @@ is($worker_state, 'running', 'worker reached the running state, not stuck starti
 		'case2: the refusal is not the plain-allocation-limit error')
 	  or diag("stderr: $stderr");
 
-	diag(sprintf(
+	note(sprintf(
 		'case2 wall time: load %.1fs, build attempt %.1fs, total %.1fs',
 		$t_loaded - $t_start, $t_built - $t_loaded, $t_built - $t_start));
 

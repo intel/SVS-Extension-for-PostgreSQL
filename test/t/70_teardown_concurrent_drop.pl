@@ -128,11 +128,11 @@ my $log = substr($node->log_content(), $log_pos);
 my @sig_lines = ($log =~ /(.*terminated by signal.*)/g);
 my @restart_lines = ($log =~ /(.*terminating any other active server processes.*)/g);
 
-diag("budget: ${BUDGET_SECONDS}s; A (svs_teardown_database) iterations: $iterations_a; "
+note("budget: ${BUDGET_SECONDS}s; A (svs_teardown_database) iterations: $iterations_a; "
    . "B (create/drop churn index) iterations: $iterations_b");
-diag("wide index count: $WIDE_INDEX_COUNT");
-diag("crash signal lines: " . scalar(@sig_lines));
-diag("server became unreachable mid-loop: " . ($crashed ? "yes" : "no"));
+note("wide index count: $WIDE_INDEX_COUNT");
+note("crash signal lines: " . scalar(@sig_lines));
+note("server became unreachable mid-loop: " . ($crashed ? "yes" : "no"));
 for my $line (@sig_lines) { diag("  $line"); }
 for my $line (@restart_lines) { diag("  $line"); }
 

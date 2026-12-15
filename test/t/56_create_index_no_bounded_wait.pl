@@ -74,7 +74,7 @@ my $slot_state = $node->safe_psql('postgres',
   . "FROM pg_stat_vamana_worker "
   . "WHERE db_oid = (SELECT oid FROM pg_database WHERE datname = current_database());");
 chomp $slot_state;
-diag("slot state (worker_pid/worker_state): $slot_state");
+note("slot state (worker_pid/worker_state): $slot_state");
 like($slot_state, qr{^NULL/},
     'documented state 2 reached: slot present, worker process ID zero, '
   . 'launcher still live');
@@ -89,7 +89,7 @@ like($slot_state, qr{^NULL/},
         "CREATE INDEX f5_idx ON f5_tbl USING vamana (val vector_l2_ops);");
     my $elapsed_ms = int((time() - $t0) * 1000);
 
-    diag("CREATE INDEX rc=$rc after ${elapsed_ms} ms; stderr:\n$err");
+    note("CREATE INDEX rc=$rc after ${elapsed_ms} ms; stderr:\n$err");
 
     cmp_ok($elapsed_ms, '>=', $STARTUP_TIMEOUT_MS / 2,
         'CREATE INDEX takes the bounded wait BGW_LAUNCHER.md Sec. 11 state 2 '
@@ -157,7 +157,7 @@ $node->safe_psql('postgres',
     my $elapsed_ms = int((time() - $t0) * 1000);
 
     isnt($rc, 0, 'INSERT refuses to proceed without a worker');
-    diag("INSERT rc=$rc after ${elapsed_ms} ms (vamanainsert.c does call "
+    note("INSERT rc=$rc after ${elapsed_ms} ms (vamanainsert.c does call "
        . "VamanaWorkerWaitUntilAvailable); stderr:\n$err");
 
     $node->safe_psql('postgres',

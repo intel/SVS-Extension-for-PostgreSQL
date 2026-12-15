@@ -141,7 +141,7 @@ $build->quit;
 # empirically: this number does not reliably distinguish the fixed and
 # unfixed code and so is not asserted on. See the two assertions below for
 # the actual proof, which key off a deterministic log line instead.
-diag(sprintf(
+note(sprintf(
 	'wall time: load %.1fs, build+poll %.1fs; peak backend VmRSS observed: %.2f MiB '
   . '(svs.max_build_memory ceiling: %.0f MiB, informational only)',
 	$t_loaded - $t_start, $t_build_done - $t_loaded,

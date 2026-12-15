@@ -213,7 +213,7 @@ sub run_growth_trial
 # Trial set 1: default budget (100MB), a fresh db with a small (1000-row)
 # seed index.
 # ---------------------------------------------------------------------------
-diag("=== Trial set 1: default svs.max_residency_memory (100MB) ===");
+note("=== Trial set 1: default svs.max_residency_memory (100MB) ===");
 
 for my $run (1 .. 1)
 {
@@ -221,7 +221,7 @@ for my $run (1 .. 1)
     enroll_fresh_db($dbname, 1000, undef);
 
     my $r = run_growth_trial($dbname, 2000, 200);
-    diag(sprintf(
+    note(sprintf(
         "run%d: rows=%d stopped=%d elapsed=%.2fs peak_rss_kb=%d rss_delta_kb=%d "
       . "zero_charge_batches=%d final_residency=%d undo_est_bytes=%d error=%s",
         $run, $r->{rows_inserted}, $r->{stopped}, $r->{elapsed_s}, $r->{peak_rss_kb},
@@ -245,7 +245,7 @@ for my $run (1 .. 1)
 # a practical wall-clock budget while still demonstrating the stop point
 # scales with the budget.
 # ---------------------------------------------------------------------------
-diag("=== Trial set 2: raised residency_memory (200MB) ===");
+note("=== Trial set 2: raised residency_memory (200MB) ===");
 
 for my $run (1 .. 1)
 {
@@ -253,7 +253,7 @@ for my $run (1 .. 1)
     enroll_fresh_db($dbname, 1000, 200);
 
     my $r = run_growth_trial($dbname, 10000, 100);
-    diag(sprintf(
+    note(sprintf(
         "run%d (200MB): rows=%d stopped=%d elapsed=%.2fs peak_rss_kb=%d rss_delta_kb=%d "
       . "zero_charge_batches=%d final_residency=%d undo_est_bytes=%d error=%s",
         $run, $r->{rows_inserted}, $r->{stopped}, $r->{elapsed_s}, $r->{peak_rss_kb},
@@ -272,11 +272,11 @@ for my $run (1 .. 1)
 # block capacity), then check the zero-charge batch count is finite (i.e.
 # residency_bytes_committed does eventually start moving), not unbounded.
 # ---------------------------------------------------------------------------
-diag("=== Headroom-caveat check: larger seed index ===");
+note("=== Headroom-caveat check: larger seed index ===");
 enroll_fresh_db('undo_headroom', 50000, undef);
 
 my $r_large = run_growth_trial('undo_headroom', 5000, 200);
-diag(sprintf(
+note(sprintf(
     "large-seed run: rows=%d stopped=%d elapsed=%.2fs zero_charge_batches=%d/%d final_residency=%d",
     $r_large->{rows_inserted}, $r_large->{stopped}, $r_large->{elapsed_s},
     $r_large->{zero_charge_batches}, $r_large->{n_batches}, $r_large->{final_residency}));

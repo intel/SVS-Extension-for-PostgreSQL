@@ -18,6 +18,12 @@ PG_MODULE_MAGIC;
 VamanaWorkerShmem *VamanaWorkerShmemPtr = NULL;
 bool vamana_eviction_suppressed = false;
 
+VamanaWorkerShmemHeader *
+VamanaWorkerHeader(void)
+{
+	return NULL;
+}
+
 bool
 VamanaShutdownCancelPending(void)
 {

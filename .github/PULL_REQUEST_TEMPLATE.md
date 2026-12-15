@@ -15,23 +15,12 @@
 - [ ] Test addition or update
 - [ ] Build / CI change
 
-## Pre-Merge Checklist
+## Checklist
 
-### Build
-
-- [ ] `make` completes without errors or warnings
-- [ ] `make install` completes successfully
-
-### Tests
-
-- [ ] If this PR introduces no new behavior: existing regression tests (`make installcheck`) and TAP tests (`test/t/`) pass with no failures
-- [ ] If this PR introduces new behavior: test cases covering it were added to `test/sql/` and/or `test/t/`
-- [ ] If this PR adds a standalone unit-test module under `test/modules/`: it builds and passes (`make -C test/modules/<module> installcheck`)
-
-### Documentation
-
-- [ ] Relevant docs under `docs/` updated if architecture or usage changed
+- [ ] New behavior has tests in `test/sql/`, `test/t/` or `test/modules/`
+- [ ] Docs under `docs/` are updated if architecture or usage changed
+- [ ] Hardware dependent tests pass on AVX-512 hardware, since CI cannot run them: `make installcheck-hw` and `make prove_installcheck-hw`
 
 ## Testing Notes
 
-<!-- Describe any manual testing performed, datasets used, or performance measurements taken. -->
+<!-- Manual testing, datasets used, or performance measurements. CI covers build, install and the test suites. -->
