@@ -1,29 +1,8 @@
 # Copyright (C) 2026 Intel Corporation
 # SPDX-License-Identifier: PostgreSQL
 
-# 38_build_large_vector_buffer.pl — SvsVectorBuffer collects every vector of
-# a build into one flat array before handing it to the SVS library. At dim
-# 1536, that array crosses MaxAllocSize (1 GiB) at ~174,764 rows, well
-# within svs.max_build_memory's default ceiling, so SvsVectorBufferInit and
-# SvsVectorBufferAppend allocate and grow through the huge-allocation API
-# rather than plain palloc/repalloc.
-#
-# Case 1 forces the initial allocation over the boundary via reltuples,
-# without loading anywhere near 1 GiB of real data. Case 2 crosses the
-# boundary through real doubling growth on an unanalyzed table; since the
-# build-memory admission gate runs only after the heap scan has filled the
-# buffer, its refusal (naming svs.max_build_memory, not an alloc-size error)
-# is itself the proof that the scan, and the repalloc inside it, completed.
-#
-# This file exercises only the vector buffer (SvsVectorBufferInit/Append),
-# the one conversion reachable at a testable row count. The huge-allocation
-# fix applies the same change to five other row-scaled sites (the TID
-# buffer/mapping at four call sites, and the id array in
-# VamanaRunSVSBuild), which only cross MaxAllocSize at 130 million or more
-# rows. Those five are not exercised by any test here or elsewhere; their
-# correctness rests on code reading and on sharing the identical
-# MemoryContextAllocHuge/repalloc_huge pattern verified by this file, not on
-# an observed failure or a passing test at their own scale.
+# The build vector buffer must allocate and grow past MaxAllocSize (1 GiB).
+# Case 1 crosses it at the initial allocation, case 2 through doubling growth.
 
 use strict;
 use warnings FATAL => 'all';
@@ -59,14 +38,8 @@ my $worker_state = $node->safe_psql('postgres',
 chomp $worker_state;
 is($worker_state, 'running', 'worker reached the running state, not stuck starting');
 
-# ---------------------------------------------------------------------------
-# Case 1 (Trigger A): SvsVectorBufferInit's initial allocation.
-#
-# Forcing reltuples to 174763 on a real, ANALYZEd table makes the initial
-# request 174763 * 1536 * 4 = 1,073,743,872 bytes, just over MaxAllocSize
-# (1,073,741,823). Only the rows actually appended become resident, so
-# this is cheap despite the 1 GiB virtual request.
-# ---------------------------------------------------------------------------
+# Forced reltuples of 174763 makes the initial request 174763 * 1536 * 4
+# bytes, just over MaxAllocSize.
 {
 	my $dim              = 1536;
 	my $rows             = 500;
@@ -103,25 +76,11 @@ is($worker_state, 'running', 'worker reached the running state, not stuck starti
 	$node->safe_psql('postgres', "DROP TABLE case1_tbl;");
 }
 
-# ---------------------------------------------------------------------------
-# Case 2 (Trigger B): SvsVectorBufferAppend's doubling growth.
-#
-# At dim 2000 (VAMANA_MAX_DIM), the buffer's capacity doubles from its
-# default starting point of 1000 as: 1000, 2000, 4000, 8000, 16000, 32000,
-# 64000, 128000, 256000. 128000 * 2000 * 4 = 1,024,000,000 bytes (under
-# MaxAllocSize); the next doubling, to 256000, requests 256000 * 2000 * 4 =
-# 2,048,000,000 bytes (over). That repalloc fires when count reaches the
-# prior capacity, i.e. on the 128,001st appended row.
-#
-# The table is never ANALYZEd, so reltuples stays -1 and
-# SvsMemoryCheckEstimatedBuildSize's pre-scan estimate is skipped; only the
-# in-scan repalloc is exercised. Vector content doesn't matter since the
-# build itself is refused before it runs, so a near-constant vector per row
-# is used: cheap to generate and TOAST-compresses well.
-# ---------------------------------------------------------------------------
+# Capacity doubles from 1000 to 16000, then 32000; the 16001st row requests
+# 32000 * 16000 * 4 bytes, over MaxAllocSize.
 {
-	my $dim  = 2000;
-	my $rows = 128001;
+	my $dim  = 16000;
+	my $rows = 16001;
 
 	my $t_start = time();
 	$node->safe_psql('postgres', qq(
@@ -142,9 +101,8 @@ is($worker_state, 'running', 'worker reached the running state, not stuck starti
 		'case2: the table is never analyzed, so the pre-scan estimate is skipped')
 	  or diag("reltuples: $reltuples");
 
-	# High enough that case1's tiny build above was never at risk; low
-	# enough that case2's real buildPeak (rawBuffer alone is ~1.9 GiB at
-	# the post-growth capacity of 256000) cannot fit.
+	# Below case 2's real buildPeak (raw buffer alone is ~1.9 GiB at the
+	# post-growth capacity of 32000).
 	$node->safe_psql('postgres', "ALTER SYSTEM SET svs.max_build_memory = '1024MB';");
 	$node->reload;
 	my $shown_limit = $node->safe_psql('postgres', "SHOW svs.max_build_memory;");

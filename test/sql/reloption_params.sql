@@ -95,23 +95,23 @@ CREATE TABLE t (id serial PRIMARY KEY, val vector(3));
 CREATE INDEX ON t USING vamana (val vector_l2_ops) WITH (search_window_size = 10001);
 DROP TABLE t;
 
--- leanvec_dims: [-1, 2000]
+-- leanvec_dims: [-1, 16000]
 
 -- Exact minimum (-1 sentinel for SVS default) is accepted
 CREATE TABLE t (id serial PRIMARY KEY, val vector(3));
 CREATE INDEX ON t USING vamana (val vector_l2_ops) WITH (leanvec_dims = -1);
 DROP TABLE t;
 
--- Exact maximum is accepted (requires sufficient dimension; use dim=2000)
-CREATE TABLE t (id serial PRIMARY KEY, val vector(2000));
+-- Exact maximum is accepted (requires sufficient dimension; use dim=16000)
+CREATE TABLE t (id serial PRIMARY KEY, val vector(16000));
 CREATE INDEX ON t USING vamana (val vector_l2_ops)
-    WITH (compression_type = 1, leanvec_dims = 2000);
+    WITH (compression_type = 1, leanvec_dims = 16000);
 DROP TABLE t;
 
 -- One above maximum is rejected
-CREATE TABLE t (id serial PRIMARY KEY, val vector(2000));
+CREATE TABLE t (id serial PRIMARY KEY, val vector(16000));
 CREATE INDEX ON t USING vamana (val vector_l2_ops)
-    WITH (compression_type = 1, leanvec_dims = 2001);
+    WITH (compression_type = 1, leanvec_dims = 16001);
 DROP TABLE t;
 
 -- One below minimum is rejected

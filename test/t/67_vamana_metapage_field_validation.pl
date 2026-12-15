@@ -125,8 +125,8 @@ my @cases = (
     },
     {
         name    => 'leanvec_dims',
-        pokes   => [ [ 'leanvec_dims', 5000 ] ],
-        pattern => qr/leanvec_dims value 5000 is out of range/,
+        pokes   => [ [ 'leanvec_dims', 16001 ] ],
+        pattern => qr/leanvec_dims value 16001 is out of range/,
     },
     {
         name    => 'leanvec_dims_below_min',
@@ -165,7 +165,7 @@ my @boundary_valid_cases = (
     { name => 'build_window_min', pokes => [ [ 'build_window_size', -1 ] ] },
     { name => 'build_window_max', pokes => [ [ 'build_window_size', 1000 ] ] },
     { name => 'leanvec_dims_min', pokes => [ [ 'leanvec_dims', -1 ] ] },
-    { name => 'leanvec_dims_max', pokes => [ [ 'leanvec_dims', 2000 ] ] },
+    { name => 'leanvec_dims_max', pokes => [ [ 'leanvec_dims', 16000 ] ] },
 );
 
 sub create_case_objects

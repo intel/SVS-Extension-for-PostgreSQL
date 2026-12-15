@@ -22,7 +22,7 @@
 #include "svs_vector_buffer.h"
 #include "svs_wrapper.h"
 
-#define VAMANA_MAX_DIM 2000
+#define VAMANA_MAX_DIM Max(VECTOR_MAX_DIM, HALFVEC_MAX_DIM)
 
 /* Support functions */
 #define VAMANA_DISTANCE_PROC 1
@@ -110,7 +110,7 @@
 #define VAMANA_DEFAULT_COMPRESSION_SECONDARY	VAMANA_LEANVEC_UINT8
 #define VAMANA_DEFAULT_LEANVEC_DIMS			(-1)	/* -1 = dimensions / 2 */
 #define VAMANA_MIN_LEANVEC_DIMS				(-1)
-#define VAMANA_MAX_LEANVEC_DIMS				2000
+#define VAMANA_MAX_LEANVEC_DIMS				VAMANA_MAX_DIM
 
 /* Build phases */
 /* PROGRESS_CREATEIDX_SUBPHASE_INITIALIZE is 1 */
@@ -161,7 +161,6 @@ extern int VamanaResolveSearchWindowSize(const VamanaOptions *opts);
  */
 typedef struct VamanaTypeInfo
 {
-	int			maxDimensions;
 	Size		elementSize;	/* bytes per element in the datum */
 	SVSDType	dataType;		/* SVS storage element type */
 	Datum		(*normalize) (PG_FUNCTION_ARGS);

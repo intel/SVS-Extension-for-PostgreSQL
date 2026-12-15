@@ -6,7 +6,7 @@
 # The build path fills a correctly-sized buffer using a per-vector offset
 # computed as a plain int multiplication, which silently wraps once
 # row_count * dimensions exceeds INT_MAX. Reaching that needs ~1.08M rows
-# at the 2000-dimension cap, so this is opt-in rather than run by default.
+# at dimension 2000, so this is opt-in rather than run by default.
 
 use strict;
 use warnings FATAL => 'all';
