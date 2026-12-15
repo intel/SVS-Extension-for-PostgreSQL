@@ -92,6 +92,13 @@ jobs:
             echo "CANARY_DEBUG_ASSERTIONS=${ASSERTIONS_ON}"
           } >> "${GITHUB_ENV}"
 
+      - name: test-modules
+        id: test_modules
+        run: |
+          set +e
+          ci/build_and_test.sh test-modules
+          echo "exit_code=$?" >> "${GITHUB_OUTPUT}"
+
       - name: test-sql
         id: test_sql
         run: |
@@ -115,6 +122,7 @@ jobs:
           ci/classify_assert_results.sh \
             "${{ steps.test_sql.outputs.exit_code }}" ci/.workdir/postgres.log \
             "${{ steps.test_tap.outputs.exit_code }}" /tmp/tap-output.log log \
+            "${{ steps.test_modules.outputs.exit_code }}" \
             | tee /tmp/classification.txt
           classify_rc="${PIPESTATUS[0]}"
           pg_version="$(docs/build_guide/pgsql_install/bin/pg_config --version 2>/dev/null || echo unknown)"
@@ -146,6 +154,9 @@ jobs:
             regression.diffs
             regression.out
             results/
+            test/modules/*/regression.diffs
+            test/modules/*/regression.out
+            test/modules/*/results/
             log/
             tmp_check/log/
           if-no-files-found: ignore

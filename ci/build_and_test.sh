@@ -224,7 +224,12 @@ step_test_modules() {
 		local name
 		name="$(basename "${moddir}")"
 		if ! grep -q '^REGRESS' "${moddir}/Makefile"; then
-			echo "  skipping ${name}: no REGRESS target"
+			if [ "${name}" = "svs_umask_test" ]; then
+				echo "  skipping ${name}: exercised by TAP"
+				continue
+			fi
+			echo "  ${name}: no REGRESS target" >&2
+			failed=1
 			continue
 		fi
 		echo "  testing module: ${name}"

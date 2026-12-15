@@ -108,9 +108,11 @@ jobs:
             regression.diffs
             regression.out
             results/
+            test/modules/*/regression.diffs
+            test/modules/*/regression.out
+            test/modules/*/results/
             log/
             tmp_check/log/
-            log/
             ci/.workdir/postgres.log
           if-no-files-found: ignore
           retention-days: 7
