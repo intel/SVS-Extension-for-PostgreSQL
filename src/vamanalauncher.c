@@ -239,13 +239,16 @@ static VamanaRestartAction VamanaRestartStateAdvance(VamanaRestartState *state,
 													 BgwHandleStatus handle_status,
 													 TimestampTz now);
 static BackgroundWorkerHandle *RegisterDatabaseWorker(const VamanaDatabaseRow *db,
-													  TimestampTz now);
-static void SpawnWorker(const VamanaDatabaseRow *db, TimestampTz now);
+													  TimestampTz now,
+													  long *naptime);
+static void SpawnWorker(const VamanaDatabaseRow *db, TimestampTz now,
+						long *naptime);
 static bool RespawnWorker(VamanaLauncherWorker *w, const VamanaDatabaseRow *db,
-						  TimestampTz now);
+						  TimestampTz now, long *naptime);
 static void ReconcileLedgerLiveness(List *rows, TimestampTz now);
 static void TerminateDisabledWorkers(List *rows);
-static void ReconcileRestartConvergence(List *rows, TimestampTz now);
+static void ReconcileRestartConvergence(List *rows, TimestampTz now,
+										long *naptime);
 static void PublishEnabledState(List *rows);
 
 /*
@@ -452,7 +455,7 @@ VamanaLauncherReconcileWorkers(void)
 	ReconcileLedgerLiveness(rows, now);
 	TerminateDisabledWorkers(rows);
 	if (WorkerLedger != NIL)
-		ReconcileRestartConvergence(rows, now);
+		ReconcileRestartConvergence(rows, now, &naptime);
 
 	/*
 	 * Collected once per cycle and shared by both passes below: each would
@@ -478,8 +481,6 @@ VamanaLauncherReconcileWorkers(void)
 	foreach(lc, EnabledRowsOf(rows))
 	{
 		VamanaDatabaseRow *db = (VamanaDatabaseRow *) lfirst(lc);
-		VamanaLauncherBackoff backoff;
-		long		remaining;
 
 		if (FindLedgerEntry(db->dbOid) != NULL)
 			continue;
@@ -497,13 +498,7 @@ VamanaLauncherReconcileWorkers(void)
 				continue;
 		}
 
-		VamanaWorkerBackoffSnapshot(db->dbOid, &backoff);
-		remaining = BackoffRemainingMs(&backoff, now);
-
-		if (remaining <= 0)
-			SpawnWorker(db, now);
-		else
-			naptime = Min(naptime, remaining);
+		SpawnWorker(db, now, &naptime);
 	}
 
 	MemoryContextSwitchTo(oldCtx);
@@ -1301,9 +1296,9 @@ ClassifyWorkerStop(List *rows, const VamanaLauncherWorker *w)
  *
  * The terminal RESPAWN transition (clearing restarting, advancing
  * serviced_generation) is left to the caller and applied only once the respawn
- * actually succeeds: a failed registration keeps the state RESPAWN-pending, so
- * the next cycle sees the still-stopped handle and retries rather than dropping
- * the restart on the floor.
+ * actually succeeds: a respawn held back by backoff or failing to register
+ * keeps the state RESPAWN-pending, so the next cycle sees the still-stopped
+ * handle and retries rather than dropping the restart on the floor.
  *
  * Returns the action the caller should take: NOOP (no restart needed),
  * TERMINATE (start draining), WAIT (still draining), WAIT_TIMEOUT (timeout
@@ -1357,7 +1352,8 @@ VamanaRestartStateAdvance(VamanaRestartState *state,
 
 /*
  * Reserve a slot and register a per-database worker, returning its handle (in
- * TopMemoryContext) or NULL on failure.  The worker is BGW_NEVER_RESTART with
+ * TopMemoryContext) or NULL if the database is still backing off, no slot could
+ * be reserved, or registration failed.  The worker is BGW_NEVER_RESTART with
  * bgw_notify_pid set to the launcher, so the postmaster never respawns it and
  * instead signals the launcher on its death.
  *
@@ -1367,17 +1363,33 @@ VamanaRestartStateAdvance(VamanaRestartState *state,
  * worker that could only fail the capacity check.  Reservation is idempotent,
  * so overlap with the worker's own startup reservation is a no-op.
  *
+ * A registration that fails because max_worker_processes is exhausted is
+ * charged to the same backoff as a crashed worker, and *naptime is lowered to
+ * the time left in the backoff, so a full pool is retried on an escalating
+ * schedule instead of on every wake.
+ *
  * The handle is palloc'd in TopMemoryContext because the ledger outlives the
  * per-cycle reconcile context; a cycle-context handle would dangle once that
  * context is freed.
  */
 static BackgroundWorkerHandle *
-RegisterDatabaseWorker(const VamanaDatabaseRow *db, TimestampTz now)
+RegisterDatabaseWorker(const VamanaDatabaseRow *db, TimestampTz now,
+					   long *naptime)
 {
 	BackgroundWorker bgw;
 	BackgroundWorkerHandle *handle;
 	MemoryContext oldCtx;
+	VamanaLauncherBackoff backoff;
+	long		remaining;
 	char		safeDatname[BGW_MAXLEN];
+
+	VamanaWorkerBackoffSnapshot(db->dbOid, &backoff);
+	remaining = BackoffRemainingMs(&backoff, now);
+	if (remaining > 0)
+	{
+		*naptime = Min(*naptime, remaining);
+		return NULL;
+	}
 
 	if (!VamanaWorkerReserveSlotOrLog(db->dbOid, db->datname))
 		return NULL;
@@ -1401,9 +1413,14 @@ RegisterDatabaseWorker(const VamanaDatabaseRow *db, TimestampTz now)
 	{
 		MemoryContextSwitchTo(oldCtx);
 		ereport(LOG,
-				(errmsg("vamana launcher could not register worker for database \"%s\"",
+				(errcode(ERRCODE_CONFIGURATION_LIMIT_EXCEEDED),
+				 errmsg("vamana launcher could not register worker for database \"%s\"",
 						safeDatname),
 				 errhint("Consider increasing max_worker_processes.")));
+
+		VamanaWorkerBackoffRecordFailedStart(db->dbOid, now);
+		VamanaWorkerBackoffSnapshot(db->dbOid, &backoff);
+		*naptime = Min(*naptime, BackoffRemainingMs(&backoff, now));
 		return NULL;
 	}
 
@@ -1420,13 +1437,13 @@ RegisterDatabaseWorker(const VamanaDatabaseRow *db, TimestampTz now)
  * svs_restart_worker() bump makes convergence see a gap.
  */
 static void
-SpawnWorker(const VamanaDatabaseRow *db, TimestampTz now)
+SpawnWorker(const VamanaDatabaseRow *db, TimestampTz now, long *naptime)
 {
 	BackgroundWorkerHandle *handle;
 	VamanaLauncherWorker *entry;
 	MemoryContext oldCtx;
 
-	handle = RegisterDatabaseWorker(db, now);
+	handle = RegisterDatabaseWorker(db, now, naptime);
 	if (handle == NULL)
 		return;
 
@@ -1456,15 +1473,16 @@ SpawnWorker(const VamanaDatabaseRow *db, TimestampTz now)
  * Respawn a stopped worker in place, completing the restart transition.  The
  * existing ledger entry is reused so it is never orphaned between the liveness
  * and convergence owners, and its backoff is preserved (a deliberate restart is
- * not a crash).  On success the entry adopts the target generation and clears
- * the in-flight flag; on registration failure the entry is left RESPAWN-pending
- * so the next cycle retries.  Returns true on success.
+ * not a crash) but still gates the respawn.  On success the entry adopts the
+ * target generation and clears the in-flight flag; if the database is still
+ * backing off or registration fails, the entry is left RESPAWN-pending so the
+ * next cycle retries.  Returns true on success.
  */
 static bool
 RespawnWorker(VamanaLauncherWorker *w, const VamanaDatabaseRow *db,
-			  TimestampTz now)
+			  TimestampTz now, long *naptime)
 {
-	BackgroundWorkerHandle *handle = RegisterDatabaseWorker(db, now);
+	BackgroundWorkerHandle *handle = RegisterDatabaseWorker(db, now, naptime);
 
 	if (handle == NULL)
 		return false;
@@ -1668,7 +1686,8 @@ TerminateDisabledWorkers(List *rows)
 
 static void
 ExecuteRestartAction(VamanaRestartAction action, VamanaLauncherWorker *ledger,
-					  const VamanaDatabaseRow *db, TimestampTz now)
+					 const VamanaDatabaseRow *db, TimestampTz now,
+					 long *naptime)
 {
 	switch (action)
 	{
@@ -1693,13 +1712,13 @@ ExecuteRestartAction(VamanaRestartAction action, VamanaLauncherWorker *ledger,
 			break;
 
 		case RESTART_RESPAWN:
-			RespawnWorker(ledger, db, now);
+			RespawnWorker(ledger, db, now, naptime);
 			break;
 	}
 }
 
 static void
-ReconcileRestartConvergence(List *rows, TimestampTz now)
+ReconcileRestartConvergence(List *rows, TimestampTz now, long *naptime)
 {
 	ListCell   *lc;
 
@@ -1721,7 +1740,7 @@ ReconcileRestartConvergence(List *rows, TimestampTz now)
 										   handle_status,
 										   now);
 
-		ExecuteRestartAction(action, ledger_entry, db, now);
+		ExecuteRestartAction(action, ledger_entry, db, now, naptime);
 	}
 }
 
@@ -1895,7 +1914,8 @@ ReleaseOrphanedReservedSlots(List *rows, TimestampTz now,
  * entry either way, so ReconcileLedgerLiveness's STOP_CRASH arm -- the only
  * caller of VamanaWorkerBackoffRecordDeath -- never sees that death. The
  * ordinary spawn-diff loop below still respawns it (backoff-gated, since
- * BackoffRemainingMs is checked there regardless of ledger membership), but
+ * RegisterDatabaseWorker checks BackoffRemainingMs regardless of ledger
+ * membership), but
  * with no failure recorded for this crash, so it gets one free, unthrottled
  * respawn before backoff starts applying on a second consecutive failure.
  * The survivor scenario itself predates this pass (the pre-existing "don't

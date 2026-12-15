@@ -983,10 +983,11 @@ VamanaWorkerBackoffSnapshot(Oid dbOid, VamanaLauncherBackoff *out)
 
 /*
  * Lock-free backoff predicate for callers already holding the header lock.
- * True iff the worker has unrecovered crashes and is therefore in the
- * launcher's respawn-backoff regime.  Reads the count the launcher maintains
- * (VamanaWorkerBackoffRecordDeath) rather than recomputing the interval curve,
- * so it stays a fact about backoff, not a copy of its policy.
+ * True iff the worker has unrecovered crashes or failed registrations and is
+ * therefore in the launcher's respawn-backoff regime.  Reads the count the
+ * launcher maintains (VamanaWorkerBackoffRecordDeath and
+ * VamanaWorkerBackoffRecordFailedStart) rather than recomputing the interval
+ * curve, so it stays a fact about backoff, not a copy of its policy.
  */
 bool
 VamanaWorkerIsBackingOff(const VamanaWorkerShmem *entry)
@@ -1008,6 +1009,29 @@ VamanaWorkerBackoffStampAttempt(Oid dbOid, TimestampTz now)
 	entry = VamanaWorkerFindSlot(dbOid);
 	if (entry != NULL)
 		entry->backoff.last_attempt_time = now;
+	LWLockRelease(VamanaWorkerShmemHeaderPtr->lock);
+}
+
+/*
+ * Charge a failed worker registration to dbOid's backoff: stamp the attempt
+ * and advance the failure count one step up the escalation curve.
+ */
+void
+VamanaWorkerBackoffRecordFailedStart(Oid dbOid, TimestampTz now)
+{
+	VamanaWorkerShmem *entry;
+
+	Assert(OidIsValid(dbOid));
+
+	VamanaWorkerRequireShmemInitialized();
+
+	LWLockAcquire(VamanaWorkerShmemHeaderPtr->lock, LW_EXCLUSIVE);
+	entry = VamanaWorkerFindSlot(dbOid);
+	if (entry != NULL)
+	{
+		entry->backoff.last_attempt_time = now;
+		entry->backoff.consecutive_failures++;
+	}
 	LWLockRelease(VamanaWorkerShmemHeaderPtr->lock);
 }
 

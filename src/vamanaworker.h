@@ -230,8 +230,8 @@ typedef struct VamanaIndexLockSlot
  */
 typedef struct VamanaLauncherBackoff
 {
-	TimestampTz	last_attempt_time;		/* when the launcher last (re)spawned */
-	uint32		consecutive_failures;	/* crashes since the last recovery */
+	TimestampTz	last_attempt_time;		/* last registration attempt */
+	uint32		consecutive_failures;	/* crashes and failed registrations */
 } VamanaLauncherBackoff;
 
 /*
@@ -632,6 +632,7 @@ void	VamanaWorkerSetServicedRestartGeneration(Oid dbOid, int64 generation);
 /* vamanaworkershmem.c: launcher-owned crash-backoff state (header lock) */
 bool	VamanaWorkerBackoffSnapshot(Oid dbOid, VamanaLauncherBackoff *out);
 void	VamanaWorkerBackoffStampAttempt(Oid dbOid, TimestampTz now);
+void	VamanaWorkerBackoffRecordFailedStart(Oid dbOid, TimestampTz now);
 void	VamanaWorkerBackoffRecordDeath(Oid dbOid, bool recovered);
 void	VamanaWorkerBackoffClear(Oid dbOid);
 

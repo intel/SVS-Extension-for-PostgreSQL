@@ -164,6 +164,11 @@ view:
 - `vamana launcher could not register worker for database "<name>"` with a hint to increase
   `max_worker_processes`: a per-database worker itself could not be registered (a
   `max_worker_processes` shortfall, distinct from a search-slot shortfall below).
+  The launcher retries on the same escalating backoff as a crashed worker (doubling from
+  `svs.worker_restart_backoff` up to 60 seconds), so the retries, and with them the line, back off
+  to about once a minute per database while the shortfall lasts, and the database's worker starts
+  within that interval of a slot being freed. `pg_stat_vamana_worker.worker_state` reads `backoff`
+  for such a database.
 - `svs cpu slots: holding N of M requested search slots for database "<name>"`: the worker is
   holding fewer search slots than it was granted, and clears to `svs cpu slots: shortfall
   cleared, holding N of M requested search slots for database "<name>"` once resolved.
