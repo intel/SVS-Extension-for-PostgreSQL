@@ -40,6 +40,8 @@ sub run_case
 
     like($stderr, qr/vamana shared worker state is not initialized/,
         "$desc: reports a clean error");
+    like($stderr, qr/HINT:.*svs.*shared_preload_libraries/,
+        "$desc: hint names svs and shared_preload_libraries");
 
     my $crashed = $node->log_contains(
         qr/terminated by signal|server closed the connection unexpectedly/,
