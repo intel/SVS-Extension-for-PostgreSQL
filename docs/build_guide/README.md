@@ -34,7 +34,9 @@ Otherwise:
 ./build_svs.sh
 ```
 
-Downloads the prebuilt SVS C API release (`SVS_TAG` in `config`) and extracts it to `SVS_INSTALL_DIR`.
+On x86-64, downloads the prebuilt SVS C API release (`SVS_TAG` in `config`) and extracts it to `SVS_INSTALL_DIR`.
+
+The prebuilt release is x86-64 only. On other architectures (e.g. aarch64) the script instead clones SVS at `SVS_TAG` and builds `bindings/c` from source with CMake, with LVQ/LeanVec compression disabled (that core is only shipped as a prebuilt x86-64 library). This requires `cmake` (3.21+) and a C++20 compiler. Uncompressed Vamana indexes work; creating a LeanVec or LVQ index is not supported in this build. Set `SVS_BUILD_FROM_SOURCE=1` or `0` to override the architecture-based choice.
 
 ### 3. Vanilla pgvector
 
