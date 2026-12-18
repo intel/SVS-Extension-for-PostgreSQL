@@ -636,7 +636,7 @@ shared_preload_libraries = 'svs'
 
 #### Enabling and disabling a database
 
-Enablement lives in the `vamana_databases` table in the launcher's home database (`svs.launcher_database`, default `postgres`). The launcher wakes as soon as a change commits. It does not wait for its 180 s fallback poll.
+Enablement lives in the `vamana_databases` table in the launcher's home database (`svs.launcher_database`, default `postgres`). The launcher reacts to a committed change within about 100 ms. It does not wait for its 180 s fallback poll.
 
 ```sql
 -- Enable Vamana for a database (no restart). A worker is spawned within moments.
@@ -966,6 +966,8 @@ The owner can additionally disable the table's validation triggers and CHECK con
 Because writes to this table carry that much weight, they are worth auditing. `vamana_databases` is written rarely (install time, enabling or disabling a database, policy changes), which makes it a good fit for `pgaudit`'s object-level auditing: grant a dedicated audit role privileges on `vamana_databases` and set `pgaudit.role` to it, so every write is logged regardless of who makes it. Prefer that over a blanket `log_statement = 'mod'`, which is cluster- or session-wide rather than table-scoped and would also log every other table's writes, which is noisy on any database with real traffic elsewhere.
 
 Any role with CONNECT privilege can call `pg_notify('vamana_databases_changed', '')` directly: this is not a privilege escalation, since the payload is empty, and the launcher only wakes up and re-reads `vamana_databases` under its own privileges, so an unprivileged NOTIFY cannot change which databases are enabled.
+
+A NOTIFY on any channel in `svs.launcher_database` wakes the launcher, not only `vamana_databases_changed`. The launcher limits NOTIFY-woken reconcile passes to one per 100 ms, so a role that sends NOTIFYs in a loop cannot make it reconcile more often than that. To keep untrusted roles from connecting to the launcher database at all, run `REVOKE CONNECT ON DATABASE <svs.launcher_database> FROM PUBLIC` and then `GRANT CONNECT` on it to the roles that need it. With the default launcher database `postgres`, this affects every client and tool that connects to `postgres` by default, so grant CONNECT to those roles before revoking.
 
 The table also enforces CHECK constraints on its per-database resource columns: `graph_memory_mb > 0`, `search_num_threads BETWEEN 1 AND 1024`, `residency_memory > 0`, `search_work_mem > 0`, `search_threads_reserved BETWEEN 0 AND 1024`, and `maintenance_num_threads BETWEEN 0 AND 1024`. These reject out-of-range values at write time (a NULL means "use the GUC default"), so a bad row cannot reach the launcher.
 
