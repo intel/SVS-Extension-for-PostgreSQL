@@ -82,6 +82,17 @@ sub failure_lines
     return scalar @lines;
 }
 
+# ---------------------------------------------------------------------------
+# Whether the backend of type $backend_type reaches injection point $point.
+# ---------------------------------------------------------------------------
+sub reaches_hold
+{
+    my ($backend_type, $point) = @_;
+    my $held = eval { $node->wait_for_event($backend_type, $point); 1 };
+    diag("$backend_type never reached injection point $point: $@") if !$held;
+    return $held ? 1 : 0;
+}
+
 for my $i (1 .. $ENROLLED)
 {
     $node->safe_psql('postgres',
@@ -102,6 +113,11 @@ $node->safe_psql('postgres',
     "INSERT INTO vamana_databases (datname, enabled) VALUES ('regdb5', true);");
 ok($node->wait_for_log(qr/could not register worker for database "regdb5"/, $enroll_offset),
     'registration failure is logged for the database that does not fit');
+
+my $state = $node->safe_psql('postgres',
+    "SELECT worker_state FROM pg_stat_vamana_worker "
+  . "WHERE db_oid = (SELECT oid FROM pg_database WHERE datname = 'regdb5');");
+is($state, 'backoff', 'the database that failed to register reads backoff');
 
 # ---------------------------------------------------------------------------
 # A burst of launcher wakes while the pool stays exhausted.
@@ -151,6 +167,63 @@ for my $i (1 .. 25)
 }
 ok($new_pid =~ /^\d+$/ && $new_pid ne $pid,
     'a restart after the registration succeeded is not held back by the earlier refusals (new pid within 5 s)');
+
+# ---------------------------------------------------------------------------
+# A restart whose respawn is refused.  The launcher is parked before its
+# reconcile pass so that the slot the stopped worker frees can be taken before
+# the respawn is attempted.
+# ---------------------------------------------------------------------------
+SKIP:
+{
+    skip 'server not built with --enable-injection-points', 4
+      if ($ENV{enable_injection_points} // 'no') ne 'yes';
+
+    my $point = 'vamana-launcher-before-reconcile';
+
+    $node->safe_psql('postgres', 'CREATE EXTENSION injection_points;');
+    $node->safe_psql('postgres', "SELECT injection_points_attach('$point', 'wait');");
+    $node->safe_psql('postgres', "SELECT svs_restart_worker('regdb5');");
+    ok(reaches_hold('vamana launcher', $point),
+        'the launcher parks before the restart pass');
+
+    # One pass, in which the worker is told to stop.
+    $node->safe_psql('postgres', "SELECT injection_points_wakeup('$point');");
+    my $gone = 0;
+    for my $i (1 .. 50)
+    {
+        $gone = $node->safe_psql('postgres',
+            "SELECT count(*) = 0 FROM pg_stat_activity "
+          . "WHERE backend_type = 'vamana worker' AND datname = 'regdb5';");
+        last if $gone eq 't';
+        usleep(200_000);
+    }
+    ok($gone eq 't' && reaches_hold('vamana launcher', $point),
+        'the worker stops and the launcher parks again before the respawn');
+
+    # Take every slot the stopped worker freed, once the count stops growing.
+    my $prev = -1;
+    for my $i (1 .. 25)
+    {
+        my $now = $holder->query_safe('SELECT svs_slot_resize(8);');
+        chomp $now;
+        last if $now == $prev;
+        $prev = $now;
+        usleep(200_000);
+    }
+
+    my $respawn_offset = -s $node->logfile;
+    $node->safe_psql('postgres', "SELECT injection_points_detach('$point');");
+    $node->safe_psql('postgres', "SELECT injection_points_wakeup('$point');");
+    ok($node->wait_for_log(qr/could not register worker for database "regdb5"/, $respawn_offset),
+        'the respawn is refused while the pool is full');
+
+    $holder->query_safe('SELECT svs_slot_release_all();');
+    my $t1 = time();
+    my $respawned = wait_for_worker_db($node, 'regdb5', 2 * $RECOVERY_BOUND_SECS);
+    my $waited = sprintf("%.1f", time() - $t1);
+    ok($respawned =~ /^\d+$/ && $waited < $RECOVERY_BOUND_SECS,
+        "the restarted worker is running ${waited}s after the pool freed, with no launcher wake");
+}
 
 $holder->quit;
 $node->stop;

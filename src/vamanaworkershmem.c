@@ -984,15 +984,17 @@ VamanaWorkerBackoffSnapshot(Oid dbOid, VamanaLauncherBackoff *out)
 
 /*
  * Lock-free backoff predicate for callers already holding the header lock.
- * True iff the worker has unrecovered crashes and is therefore in the
- * launcher's respawn-backoff regime.  Reads the count the launcher maintains
- * (VamanaWorkerBackoffRecordDeath) rather than recomputing the interval curve,
- * so it stays a fact about backoff, not a copy of its policy.
+ * True iff the worker has unrecovered crashes or a refused registration and is
+ * therefore in the launcher's respawn-backoff regime.  Reads the counts the
+ * launcher maintains (VamanaWorkerBackoffRecordDeath and
+ * VamanaWorkerBackoffRecordRegisterFailure) rather than recomputing the
+ * interval curve, so it stays a fact about backoff, not a copy of its policy.
  */
 bool
 VamanaWorkerIsBackingOff(const VamanaWorkerShmem *entry)
 {
-	return entry->backoff.consecutive_failures > 0;
+	return entry->backoff.consecutive_failures > 0 ||
+		entry->backoff.register_failures > 0;
 }
 
 /*

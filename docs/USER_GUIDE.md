@@ -1004,7 +1004,7 @@ FROM pg_stat_vamana_worker;
 |---|---|
 | `db_oid` | OID of the enabled database |
 | `worker_pid` | The worker's PID, or NULL if no worker is currently running (starting, or crashed and awaiting respawn) |
-| `worker_state` | `running`, `starting`, `backoff` (crash backoff), `unresponsive` (the worker process is alive but its heartbeat is stale, or an index save has run longer than `svs.worker_startup_timeout_ms`), or `replica` (this server is in recovery, serving a hot standby) |
+| `worker_state` | `running`, `starting`, `backoff` (crash backoff, or retrying after the postmaster refused to register the worker because `max_worker_processes` is exhausted), `unresponsive` (the worker process is alive but its heartbeat is stale, or an index save has run longer than `svs.worker_startup_timeout_ms`), or `replica` (this server is in recovery, serving a hot standby) |
 | `index_count` | Number of Vamana indexes in that database. `0` flags a database that may no longer need a worker (see [Section 7](#pausing-vs-removing-a-database)). NULL on a standby, where the counter is not maintained. |
 | `evict_all` | `true` while the worker is draining every cached index (e.g. during a restart or shutdown); normally `false` |
 | `heartbeat_ts` | Last time the worker updated its heartbeat |

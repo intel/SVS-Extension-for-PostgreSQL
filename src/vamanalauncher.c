@@ -269,7 +269,8 @@ static long ReconcileUnledgeredWorkers(List *rows, const Oid *reservedOids, int 
 static long BackoffThresholdMs(uint32 consecutiveFailures);
 static long BackoffRemainingMs(const VamanaLauncherBackoff *backoff, TimestampTz now);
 static long RegistrationRemainingMs(const VamanaLauncherBackoff *backoff, TimestampTz now);
-static long RegistrationRetryNaptimeMs(Oid dbOid, TimestampTz now);
+static long SpawnDelayMs(Oid dbOid, TimestampTz now);
+static long RespawnDelayMs(Oid dbOid, TimestampTz now);
 
 /* -----------------------------------------------------------------------
  * Static registration
@@ -484,7 +485,6 @@ VamanaLauncherReconcileWorkers(void)
 	foreach(lc, EnabledRowsOf(rows))
 	{
 		VamanaDatabaseRow *db = (VamanaDatabaseRow *) lfirst(lc);
-		VamanaLauncherBackoff backoff;
 		long		remaining;
 
 		if (FindLedgerEntry(db->dbOid) != NULL)
@@ -503,9 +503,7 @@ VamanaLauncherReconcileWorkers(void)
 				continue;
 		}
 
-		VamanaWorkerBackoffSnapshot(db->dbOid, &backoff);
-		remaining = Max(BackoffRemainingMs(&backoff, now),
-						RegistrationRemainingMs(&backoff, now));
+		remaining = SpawnDelayMs(db->dbOid, now);
 
 		if (remaining <= 0)
 			remaining = SpawnWorker(db, now);
@@ -1242,19 +1240,32 @@ RegistrationRemainingMs(const VamanaLauncherBackoff *backoff, TimestampTz now)
 }
 
 /*
- * The launcher's nap contribution from dbOid's refused registrations: the time
- * until the next retry, or the idle nap when none is pending.
+ * Milliseconds until a fresh spawn of dbOid's worker is allowed, <= 0 meaning
+ * now.  A spawn waits out both crash backoff and any refused registration.
  */
 static long
-RegistrationRetryNaptimeMs(Oid dbOid, TimestampTz now)
+SpawnDelayMs(Oid dbOid, TimestampTz now)
 {
 	VamanaLauncherBackoff backoff;
-	long		remaining;
 
 	VamanaWorkerBackoffSnapshot(dbOid, &backoff);
-	remaining = RegistrationRemainingMs(&backoff, now);
 
-	return remaining > 0 ? remaining : VAMANA_LAUNCHER_NAPTIME_MS;
+	return Max(BackoffRemainingMs(&backoff, now),
+			   RegistrationRemainingMs(&backoff, now));
+}
+
+/*
+ * Milliseconds until a respawn of dbOid's worker is allowed, <= 0 meaning now.
+ * Only a refused registration holds a respawn back; a restart is not a crash.
+ */
+static long
+RespawnDelayMs(Oid dbOid, TimestampTz now)
+{
+	VamanaLauncherBackoff backoff;
+
+	VamanaWorkerBackoffSnapshot(dbOid, &backoff);
+
+	return RegistrationRemainingMs(&backoff, now);
 }
 
 /* -----------------------------------------------------------------------
@@ -1394,13 +1405,12 @@ VamanaRestartStateAdvance(VamanaRestartState *state,
 }
 
 /*
- * Reserve a slot and register a per-database worker, returning its handle (in
- * TopMemoryContext) or NULL if no slot could be reserved or the postmaster
- * refused the registration.  The worker is BGW_NEVER_RESTART with
- * bgw_notify_pid set to the launcher, so the postmaster never respawns it and
- * instead signals the launcher on its death.
+ * Register a per-database worker, returning its handle (in TopMemoryContext) or
+ * NULL if the postmaster refused the registration.  The worker is
+ * BGW_NEVER_RESTART with bgw_notify_pid set to the launcher, so the postmaster
+ * never respawns it and instead signals the launcher on its death.
  *
- * The slot is reserved here, before registration, for two reasons: it gives the
+ * The caller reserves the database's slot first, for two reasons: it gives the
  * backoff counters a durable home even for a worker that FATALs at startup
  * before it can self-reserve (the crash-loop case), and it avoids registering a
  * worker that could only fail the capacity check.  Reservation is idempotent,
@@ -1420,9 +1430,6 @@ RegisterDatabaseWorker(const VamanaDatabaseRow *db, TimestampTz now)
 	BackgroundWorkerHandle *handle;
 	MemoryContext oldCtx;
 	char		safeDatname[BGW_MAXLEN];
-
-	if (!VamanaWorkerReserveSlotOrLog(db->dbOid, db->datname))
-		return NULL;
 
 	memset(&bgw, 0, sizeof(bgw));
 	CopySanitizedDatname(safeDatname, sizeof(safeDatname), db->datname);
@@ -1464,7 +1471,7 @@ RegisterDatabaseWorker(const VamanaDatabaseRow *db, TimestampTz now)
  * svs_restart_worker() bump makes convergence see a gap.
  *
  * Returns the launcher's nap contribution: the time until a refused
- * registration may be retried, or the idle nap.
+ * registration may be retried, or the idle nap if none is pending.
  */
 static long
 SpawnWorker(const VamanaDatabaseRow *db, TimestampTz now)
@@ -1473,9 +1480,12 @@ SpawnWorker(const VamanaDatabaseRow *db, TimestampTz now)
 	VamanaLauncherWorker *entry;
 	MemoryContext oldCtx;
 
+	if (!VamanaWorkerReserveSlotOrLog(db->dbOid, db->datname))
+		return VAMANA_LAUNCHER_NAPTIME_MS;
+
 	handle = RegisterDatabaseWorker(db, now);
 	if (handle == NULL)
-		return RegistrationRetryNaptimeMs(db->dbOid, now);
+		return SpawnDelayMs(db->dbOid, now);
 
 	/*
 	 * The ledger List's cells, not just entry itself, must live in
@@ -1509,24 +1519,25 @@ SpawnWorker(const VamanaDatabaseRow *db, TimestampTz now)
  * the in-flight flag; if registration is refused, or an earlier refusal is
  * still backing off, the entry is left RESPAWN-pending so a later cycle
  * retries.  Returns the launcher's nap contribution: the time until the retry,
- * or the idle nap.
+ * or the idle nap if none is pending.
  */
 static long
 RespawnWorker(VamanaLauncherWorker *w, const VamanaDatabaseRow *db,
 			  TimestampTz now)
 {
-	VamanaLauncherBackoff backoff;
 	BackgroundWorkerHandle *handle;
 	long		remaining;
 
-	VamanaWorkerBackoffSnapshot(db->dbOid, &backoff);
-	remaining = RegistrationRemainingMs(&backoff, now);
+	remaining = RespawnDelayMs(db->dbOid, now);
 	if (remaining > 0)
 		return remaining;
 
+	if (!VamanaWorkerReserveSlotOrLog(db->dbOid, db->datname))
+		return VAMANA_LAUNCHER_NAPTIME_MS;
+
 	handle = RegisterDatabaseWorker(db, now);
 	if (handle == NULL)
-		return RegistrationRetryNaptimeMs(db->dbOid, now);
+		return RespawnDelayMs(db->dbOid, now);
 
 	pfree(w->handle);
 	w->handle = handle;
