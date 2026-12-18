@@ -213,7 +213,7 @@ NOTICE:  buffered 0 vectors for SVS index build
 NOTICE:  no vectors to index, skipping SVS build
 CREATE INDEX ON t USING vamana (val vector_l2_ops) WITH (compression_type = 1, leanvec_dims = -2);
 ERROR:  value -2 out of bounds for option "leanvec_dims"
-DETAIL:  Valid values are between "-1" and "2000".
+DETAIL:  Valid values are between "-1" and "16000".
 CREATE INDEX ON t USING vamana (val vector_l2_ops) WITH (compression_type = 1, leanvec_dims = 200);
 NOTICE:  buffered 0 vectors for SVS index build
 NOTICE:  no vectors to index, skipping SVS build

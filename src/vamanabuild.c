@@ -549,11 +549,7 @@ VamanaBuildSVSIndexGoverned(const VamanaSVSIndexParams *params,
 		 */
 		INJECTION_POINT("vamana-build-governed-pre-allocation", NULL);
 
-		/*
-		 * Unreachable in practice: dimensions is capped at VAMANA_MAX_DIM
-		 * (2000) by both callers, so firing needs more than ~2.3e15 vectors
-		 * on a 64-bit system.  Guards the multiplication as belt-and-braces.
-		 */
+		/* Cannot fire while dimensions are capped at VAMANA_MAX_DIM; guards the multiplication. */
 		if (bufferCapacity > 0 &&
 			(size_t) params->dimensions > SIZE_MAX / sizeof(float) / (size_t) bufferCapacity)
 			ereport(ERROR,

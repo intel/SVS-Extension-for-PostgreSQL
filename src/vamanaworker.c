@@ -2453,14 +2453,9 @@ VamanaWorkerSubmitDelete(Oid indexRelid, const size_t *externalIds, int nIds)
 	if (slot == NULL)
 		return false;
 
-	/*
-	 * Pack external IDs into the query-vector buffer (reused as input for
-	 * DELETE).  float[VAMANA_MAX_DIM] = 4*2000 = 8000 bytes; size_t is 8
-	 * bytes, so we can hold up to 1000 IDs with natural alignment.
-	 *
-	 * Callers (vamanabulkdelete, undo_flush_batch) pre-split into batches of
-	 * VAMANA_MAX_DELETE_IDS before calling.
-	 */
+	StaticAssertStmt(VAMANA_MAX_DELETE_IDS * sizeof(size_t) <= VAMANA_MAX_DIM * sizeof(float),
+					 "delete ID batch too large for queryVec buffer");
+
 	Assert(nIds <= (int) VAMANA_MAX_DELETE_IDS);
 
 	memcpy(VamanaWorkerSlotQueryVec(entry, slotIdx), externalIds, nIds * sizeof(size_t));

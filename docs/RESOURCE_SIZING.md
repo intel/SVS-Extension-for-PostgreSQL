@@ -55,6 +55,11 @@ Sizes the per-database control-block array the extension keeps in shared memory;
 only. See [USER_GUIDE.md §6.1 "Capacity"](USER_GUIDE.md#capacity) for the default, range, and the
 error you get if you enroll past the limit.
 
+Each backend slot holds a query vector buffer of `VAMANA_MAX_DIM` floats, 64 KB at pgvector's
+current limit of 16000 dimensions. The shared memory this takes is about `svs.max_databases` ×
+`MaxBackends` × 64 KB; for example, 8 databases and 250 backends use about 125 MiB. This is
+arithmetic, not a measurement.
+
 ## 2. Sizing `max_parallel_workers`
 
 This is the setting operators most often get wrong, because the extension's use of it does not

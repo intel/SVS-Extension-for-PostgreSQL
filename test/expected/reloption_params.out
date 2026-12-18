@@ -106,32 +106,32 @@ CREATE INDEX ON t USING vamana (val vector_l2_ops) WITH (search_window_size = 10
 ERROR:  value 10001 out of bounds for option "search_window_size"
 DETAIL:  Valid values are between "10" and "10000".
 DROP TABLE t;
--- leanvec_dims: [-1, 2000]
+-- leanvec_dims: [-1, 16000]
 -- Exact minimum (-1 sentinel for SVS default) is accepted
 CREATE TABLE t (id serial PRIMARY KEY, val vector(3));
 CREATE INDEX ON t USING vamana (val vector_l2_ops) WITH (leanvec_dims = -1);
 NOTICE:  buffered 0 vectors for SVS index build
 NOTICE:  no vectors to index, skipping SVS build
 DROP TABLE t;
--- Exact maximum is accepted (requires sufficient dimension; use dim=2000)
-CREATE TABLE t (id serial PRIMARY KEY, val vector(2000));
+-- Exact maximum is accepted (requires sufficient dimension; use dim=16000)
+CREATE TABLE t (id serial PRIMARY KEY, val vector(16000));
 CREATE INDEX ON t USING vamana (val vector_l2_ops)
-    WITH (compression_type = 1, leanvec_dims = 2000);
+    WITH (compression_type = 1, leanvec_dims = 16000);
 NOTICE:  buffered 0 vectors for SVS index build
 NOTICE:  no vectors to index, skipping SVS build
 DROP TABLE t;
 -- One above maximum is rejected
-CREATE TABLE t (id serial PRIMARY KEY, val vector(2000));
+CREATE TABLE t (id serial PRIMARY KEY, val vector(16000));
 CREATE INDEX ON t USING vamana (val vector_l2_ops)
-    WITH (compression_type = 1, leanvec_dims = 2001);
-ERROR:  value 2001 out of bounds for option "leanvec_dims"
-DETAIL:  Valid values are between "-1" and "2000".
+    WITH (compression_type = 1, leanvec_dims = 16001);
+ERROR:  value 16001 out of bounds for option "leanvec_dims"
+DETAIL:  Valid values are between "-1" and "16000".
 DROP TABLE t;
 -- One below minimum is rejected
 CREATE TABLE t (id serial PRIMARY KEY, val vector(3));
 CREATE INDEX ON t USING vamana (val vector_l2_ops) WITH (leanvec_dims = -2);
 ERROR:  value -2 out of bounds for option "leanvec_dims"
-DETAIL:  Valid values are between "-1" and "2000".
+DETAIL:  Valid values are between "-1" and "16000".
 DROP TABLE t;
 -- compression_type: [0, 2]
 -- Valid lower boundary (0 = none) is accepted
