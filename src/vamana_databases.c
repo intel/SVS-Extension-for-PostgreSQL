@@ -57,11 +57,13 @@ static VamanaSubxidPendingArray *CurrentReservationQueue = NULL;
 /* dbOids reserved by this transaction; released on ABORT. TopTransactionContext-scoped. */
 static List *ReservedThisXactDbOids = NIL;
 
-/* Pre-existing databases whose budget this transaction changed at PRE_COMMIT; restored on ABORT. */
+/* Pre-existing databases whose budget and overrides this transaction changed at PRE_COMMIT; restored on ABORT. */
 typedef struct ResidencyBudgetSnapshot
 {
 	Oid			dbOid;
 	uint64		priorBudget;
+	int			priorResidencyMemoryMbOverride;
+	int			priorSearchWorkMemMbOverride;
 } ResidencyBudgetSnapshot;
 
 static List *ResidencyBudgetSnapshotsThisXact = NIL;
@@ -610,6 +612,9 @@ ReserveSlotsForEnabledEntries(void)
 
 			snapshot->dbOid = entry->dbOid;
 			snapshot->priorBudget = SvsMemoryResidencyBudget(entry->dbOid);
+			VamanaWorkerGetMemoryOverrides(entry->dbOid,
+										   &snapshot->priorResidencyMemoryMbOverride,
+										   &snapshot->priorSearchWorkMemMbOverride);
 			ResidencyBudgetSnapshotsThisXact = lappend(ResidencyBudgetSnapshotsThisXact, snapshot);
 		}
 
@@ -657,6 +662,9 @@ RestoreResidencyBudgetSnapshotsThisXact(void)
 		ResidencyBudgetSnapshot *snapshot = (ResidencyBudgetSnapshot *) lfirst(lc);
 
 		SvsMemoryRestoreResidencyBudget(snapshot->dbOid, snapshot->priorBudget);
+		VamanaWorkerSetMemoryOverrides(snapshot->dbOid,
+									   snapshot->priorResidencyMemoryMbOverride,
+									   snapshot->priorSearchWorkMemMbOverride);
 	}
 
 	ResidencyBudgetSnapshotsThisXact = NIL;

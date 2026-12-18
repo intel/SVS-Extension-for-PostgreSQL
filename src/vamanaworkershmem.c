@@ -930,6 +930,34 @@ VamanaWorkerSetMemoryOverrides(Oid dbOid, int residencyMemoryMbOverride,
 }
 
 /*
+ * Read dbOid's live memory-governance overrides under the header lock, so a
+ * caller can restore them later with VamanaWorkerSetMemoryOverrides.  Both
+ * report 0, an entry's reset value, if dbOid has no reserved entry.
+ */
+void
+VamanaWorkerGetMemoryOverrides(Oid dbOid, int *residencyMemoryMbOverride,
+							   int *searchWorkMemMbOverride)
+{
+	VamanaWorkerShmem *entry;
+
+	Assert(OidIsValid(dbOid));
+
+	VamanaWorkerRequireShmemInitialized();
+
+	*residencyMemoryMbOverride = 0;
+	*searchWorkMemMbOverride = 0;
+
+	LWLockAcquire(VamanaWorkerShmemHeaderPtr->lock, LW_SHARED);
+	entry = VamanaWorkerFindSlot(dbOid);
+	if (entry != NULL)
+	{
+		*residencyMemoryMbOverride = entry->residencyMemoryMbOverride;
+		*searchWorkMemMbOverride = entry->searchWorkMemMbOverride;
+	}
+	LWLockRelease(VamanaWorkerShmemHeaderPtr->lock);
+}
+
+/*
  * Record the restart_generation the worker just (re)spawned for dbOid is
  * serving.  Called by the launcher at spawn and respawn time, alongside the
  * ledger's own restart_state.serviced_generation: this durable mirror is
