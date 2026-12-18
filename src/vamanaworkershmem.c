@@ -195,6 +195,7 @@ VamanaWorkerResetEntryState(VamanaWorkerShmem *entry)
 	entry->workerPid = 0;
 	entry->backoff.last_attempt_time = 0;
 	entry->backoff.consecutive_failures = 0;
+	entry->backoff.register_failures = 0;
 
 	pg_atomic_write_u32(&entry->accepting, 0);
 	pg_atomic_write_u32(&entry->evict_all, 0);
@@ -983,18 +984,23 @@ VamanaWorkerBackoffSnapshot(Oid dbOid, VamanaLauncherBackoff *out)
 
 /*
  * Lock-free backoff predicate for callers already holding the header lock.
- * True iff the worker has unrecovered crashes and is therefore in the
- * launcher's respawn-backoff regime.  Reads the count the launcher maintains
- * (VamanaWorkerBackoffRecordDeath) rather than recomputing the interval curve,
- * so it stays a fact about backoff, not a copy of its policy.
+ * True iff the worker has unrecovered crashes or a refused registration and is
+ * therefore in the launcher's respawn-backoff regime.  Reads the counts the
+ * launcher maintains (VamanaWorkerBackoffRecordDeath and
+ * VamanaWorkerBackoffRecordRegisterFailure) rather than recomputing the
+ * interval curve, so it stays a fact about backoff, not a copy of its policy.
  */
 bool
 VamanaWorkerIsBackingOff(const VamanaWorkerShmem *entry)
 {
-	return entry->backoff.consecutive_failures > 0;
+	return entry->backoff.consecutive_failures > 0 ||
+		entry->backoff.register_failures > 0;
 }
 
-/* Record the moment the launcher (re)spawned dbOid's worker. */
+/*
+ * Record the moment the launcher (re)spawned dbOid's worker.  A registration
+ * that succeeds ends any run of refused ones.
+ */
 void
 VamanaWorkerBackoffStampAttempt(Oid dbOid, TimestampTz now)
 {
@@ -1007,7 +1013,34 @@ VamanaWorkerBackoffStampAttempt(Oid dbOid, TimestampTz now)
 	LWLockAcquire(VamanaWorkerShmemHeaderPtr->lock, LW_EXCLUSIVE);
 	entry = VamanaWorkerFindSlot(dbOid);
 	if (entry != NULL)
+	{
 		entry->backoff.last_attempt_time = now;
+		entry->backoff.register_failures = 0;
+	}
+	LWLockRelease(VamanaWorkerShmemHeaderPtr->lock);
+}
+
+/*
+ * Record that the postmaster refused to register dbOid's worker.  Counted apart
+ * from consecutive_failures so a run of refusals neither reads as crashes nor
+ * outlives the registration that ends it.
+ */
+void
+VamanaWorkerBackoffRecordRegisterFailure(Oid dbOid, TimestampTz now)
+{
+	VamanaWorkerShmem *entry;
+
+	Assert(OidIsValid(dbOid));
+
+	VamanaWorkerRequireShmemInitialized();
+
+	LWLockAcquire(VamanaWorkerShmemHeaderPtr->lock, LW_EXCLUSIVE);
+	entry = VamanaWorkerFindSlot(dbOid);
+	if (entry != NULL)
+	{
+		entry->backoff.last_attempt_time = now;
+		entry->backoff.register_failures++;
+	}
 	LWLockRelease(VamanaWorkerShmemHeaderPtr->lock);
 }
 
@@ -1057,6 +1090,7 @@ VamanaWorkerBackoffClear(Oid dbOid)
 	{
 		entry->backoff.last_attempt_time = 0;
 		entry->backoff.consecutive_failures = 0;
+		entry->backoff.register_failures = 0;
 	}
 	LWLockRelease(VamanaWorkerShmemHeaderPtr->lock);
 }
