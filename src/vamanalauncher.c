@@ -64,12 +64,6 @@
 /* Upper bound on the exponential respawn backoff. */
 #define VAMANA_RESTART_BACKOFF_CEILING_MS	60000
 
-/*
- * Uptime after which a worker's death counts as a recovery (resetting the
- * failure count) rather than another crash-loop iteration.
- */
-#define VAMANA_BACKOFF_DWELL_RESET_MS		10000
-
 /* Failure-count clamp for the backoff shift, to avoid overflow. */
 #define VAMANA_BACKOFF_MAX_SHIFT			20
 
@@ -1883,25 +1877,22 @@ ReleaseOrphanedReservedSlots(List *rows, TimestampTz now,
  * already-set flag and waking an already-woken latch cost nothing.
  *
  * Returns the naptime contribution: a short retry whenever a stop was just
- * requested, since this survivor's bgw_notify_pid names the launcher
- * instance that registered it, not this one, so nothing else wakes this
- * launcher when it actually stops; the launcher's normal naptime otherwise.
+ * requested or a survivor is already on its way out, since this survivor's
+ * bgw_notify_pid names the launcher instance that registered it, not this
+ * one, so nothing else wakes this launcher when it actually stops; the
+ * launcher's normal naptime otherwise.
  *
  * reservedOids/reservedCount is the caller's single collection for this
  * cycle (shared with ReleaseOrphanedReservedSlots), not re-collected here.
  *
- * Known gap, pre-existing and not specific to this pass: a survivor that
- * crashes on its own, rather than being asked to stop, never gets a ledger
- * entry either way, so ReconcileLedgerLiveness's STOP_CRASH arm -- the only
- * caller of VamanaWorkerBackoffRecordDeath -- never sees that death. The
- * ordinary spawn-diff loop below still respawns it (backoff-gated, since
- * BackoffRemainingMs is checked there regardless of ledger membership), but
- * with no failure recorded for this crash, so it gets one free, unthrottled
- * respawn before backoff starts applying on a second consecutive failure.
- * The survivor scenario itself predates this pass (the pre-existing "don't
- * spawn into an already-live worker's slot" guard); this pass is only the
- * first to deliberately manage survivors, which is why the gap is noted
- * here rather than fixed here.
+ * A survivor that dies on its own is not seen here: it has no ledger entry, so
+ * ReconcileLedgerLiveness never settles it, and its bgw_notify_pid names a
+ * launcher that no longer exists, so the postmaster never wakes this one.  The
+ * worker reports its own exit instead (VamanaWorkerReportExitOnExit): it
+ * charges the death to the backoff and kicks this launcher, and the ordinary
+ * spawn-diff loop respawns it, backoff-gated.  The kick can land before the
+ * dying process has left the process array, so a survivor whose intake is
+ * already closed is looked at again after a short retry.
  */
 static long
 ReconcileUnledgeredWorkers(List *rows, const Oid *reservedOids, int reservedCount)
@@ -1921,6 +1912,10 @@ ReconcileUnledgeredWorkers(List *rows, const Oid *reservedOids, int reservedCoun
 		entry = VamanaWorkerLookupSlot(dbOid);
 		if (entry == NULL || !VamanaWorkerEntryIsLive(entry))
 			continue;
+
+		/* The survivor closed its intake to exit; see the comment above. */
+		if (!pg_atomic_read_u32(&entry->accepting))
+			naptime = Min(naptime, VAMANA_LAUNCHER_MIN_NAPTIME_MS);
 
 		db = FindEnabledDatabase(rows, dbOid);
 		wantStop = (db == NULL) || (db->restart_generation != entry->servicedRestartGeneration);

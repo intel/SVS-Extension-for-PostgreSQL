@@ -114,6 +114,12 @@ typedef void *SVSIndexHandle;
 #define VAMANA_HEARTBEAT_STALE_MS  3000
 
 /*
+ * Uptime after which a worker's death counts as a recovery (resetting the
+ * failure count) rather than another crash-loop iteration.
+ */
+#define VAMANA_BACKOFF_DWELL_RESET_MS		10000
+
+/*
  * Sentinel placed in VamanaScanOpaqueData.svsIndex when the backend is in
  * worker mode.  Non-NULL so the existing `if (so->svsIndex)` guard in
  * vamanarescan() passes, but it is never dereferenced inside the backend.
@@ -593,6 +599,7 @@ bool	VamanaWorkerIndexCountSnapshot(Oid dbOid, uint32 *count);
  */
 void	SvsWakeBackend(pid_t pid);
 void	SvsSetLauncherPid(pid_t pid);
+pid_t	SvsGetLauncherPid(void);
 void	SvsKickLauncher(void);
 
 /*

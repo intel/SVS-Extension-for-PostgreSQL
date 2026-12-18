@@ -96,6 +96,9 @@ static bool	standbyRediscoverPending = false;
  */
 static SvsSlotSet *VamanaWorkerSearchSlots = NULL;
 
+/* When this process began serving, for judging its uptime at exit. */
+static TimestampTz VamanaWorkerStartTime = 0;
+
 /* -----------------------------------------------------------------------
  * Signal handlers (worker process only)
  * ----------------------------------------------------------------------- */
@@ -140,6 +143,19 @@ VamanaShutdownCancelPending(void)
 }
 
 /*
+ * VamanaWorkerStopAccepting: close the request intake with a full barrier so
+ * the drain's final sweep is ordered after every enqueue that observed the
+ * worker as accepting.  The full barrier is required: the enqueue side pairs
+ * its accepting load with a write barrier over the slot metadata, and a plain
+ * store would not establish the store/load ordering.
+ */
+static void
+VamanaWorkerStopAccepting(void)
+{
+	pg_atomic_write_membarrier_u32(&VamanaWorkerShmemPtr->accepting, 0);
+}
+
+/*
  * Release every held search slot on the way out, on any exit path: a
  * controlled ereport(FATAL) unwinds through proc_exit without running the
  * clean-shutdown code in VamanaWorkerDrainAndStop, so a callback registered
@@ -154,6 +170,42 @@ VamanaWorkerReleaseSearchSlotsOnExit(int code, Datum arg)
 	INJECTION_POINT("vamana-search-slot-release-crash", NULL);
 
 	SvsSlotSetReleaseAll(VamanaWorkerSearchSlots);
+}
+
+/*
+ * A launcher learns of the exit of a worker it registered from the postmaster's
+ * notification and settles it through the bgworker handle.  A worker that
+ * outlived its launcher (bgw_notify_pid names a process that no longer exists)
+ * has neither, so it reports its own exit: it charges its death to the backoff,
+ * unless the launcher asked it to stop, and wakes the launcher so the respawn
+ * does not wait out the launcher's naptime.
+ *
+ * Intake is closed first so that a launcher woken before this process has left
+ * the process array can tell a worker on its way out from a healthy one.  Locks
+ * are dropped before taking any: an ERROR promoted to FATAL does not release
+ * them before this callback runs.
+ */
+static void
+VamanaWorkerReportExitOnExit(int code, Datum arg)
+{
+	pid_t		launcherPid = SvsGetLauncherPid();
+
+	if (launcherPid == 0 || launcherPid == MyBgworkerEntry->bgw_notify_pid)
+		return;
+
+	LWLockReleaseAll();
+	VamanaWorkerStopAccepting();
+
+	if (!pg_atomic_read_u32(&VamanaWorkerShmemPtr->stopRequested))
+	{
+		long		uptimeMs = TimestampDifferenceMilliseconds(VamanaWorkerStartTime,
+															   GetCurrentTimestamp());
+
+		VamanaWorkerBackoffRecordDeath(MyDatabaseId,
+									   uptimeMs >= VAMANA_BACKOFF_DWELL_RESET_MS);
+	}
+
+	SvsKickLauncher();
 }
 
 /*
@@ -868,19 +920,6 @@ VamanaWorkerReconcileResidencyOnStartup(void)
 
 	list_free(liveRelidsList);
 	pfree(liveRelids);
-}
-
-/*
- * VamanaWorkerStopAccepting: close the request intake with a full barrier so
- * the drain's final sweep is ordered after every enqueue that observed the
- * worker as accepting.  The full barrier is required: the enqueue side pairs
- * its accepting load with a write barrier over the slot metadata, and a plain
- * store would not establish the store/load ordering.
- */
-static void
-VamanaWorkerStopAccepting(void)
-{
-	pg_atomic_write_membarrier_u32(&VamanaWorkerShmemPtr->accepting, 0);
 }
 
 /*
@@ -1601,6 +1640,13 @@ VamanaWorkerMain(Datum main_arg)
 	datname = VamanaWorkerCaptureDatabaseName();
 	PopActiveSnapshot();
 	CommitTransactionCommand();
+
+	/*
+	 * Registered before the slot release below so that, callbacks running in
+	 * reverse order, the launcher is told only after the slots are free.
+	 */
+	VamanaWorkerStartTime = GetCurrentTimestamp();
+	before_shmem_exit(VamanaWorkerReportExitOnExit, 0);
 
 	VamanaWorkerSearchSlots = SvsSlotSetCreate(TopMemoryContext, "svs", datname,
 												MyDatabaseId);
