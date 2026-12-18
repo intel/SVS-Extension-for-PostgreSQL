@@ -625,6 +625,8 @@ void	VamanaWorkerForEachReserved(VamanaReservedEntryCb cb, void *ctx);
  */
 void	VamanaWorkerSetMemoryOverrides(Oid dbOid, int residencyMemoryMbOverride,
 									   int searchWorkMemMbOverride);
+void	VamanaWorkerGetMemoryOverrides(Oid dbOid, int *residencyMemoryMbOverride,
+									   int *searchWorkMemMbOverride);
 
 /* See the field's own comment on VamanaWorkerShmem for what this is for. */
 void	VamanaWorkerSetServicedRestartGeneration(Oid dbOid, int64 generation);
