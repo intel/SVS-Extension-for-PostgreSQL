@@ -22,7 +22,10 @@
 #include "svs_vector_buffer.h"
 #include "svs_wrapper.h"
 
-#define VAMANA_MAX_DIM Max(VECTOR_MAX_DIM, HALFVEC_MAX_DIM)
+#define VAMANA_MAX_DIM VECTOR_MAX_DIM
+
+StaticAssertDecl(HALFVEC_MAX_DIM <= VAMANA_MAX_DIM,
+				 "VAMANA_MAX_DIM must cover halfvec dimensions");
 
 /* Support functions */
 #define VAMANA_DISTANCE_PROC 1

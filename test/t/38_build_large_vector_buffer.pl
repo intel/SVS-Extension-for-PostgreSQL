@@ -3,6 +3,10 @@
 
 # The build vector buffer must allocate and grow past MaxAllocSize (1 GiB).
 # Case 1 crosses it at the initial allocation, case 2 through doubling growth.
+#
+# Not covered: the TID buffer and mapping (four call sites in vamanabuild.c)
+# and the id array in VamanaRunSVSBuild also use huge allocation. They cross
+# MaxAllocSize only at about 130 million rows, which no test reaches.
 
 use strict;
 use warnings FATAL => 'all';
