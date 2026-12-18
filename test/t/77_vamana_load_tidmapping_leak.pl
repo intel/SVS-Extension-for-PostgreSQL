@@ -71,7 +71,7 @@ sub get_top_memory_context_total
 
         my $total = get_top_memory_context_total($node, $worker_pid, $log_offset, 10);
         ok(defined $total, "cycle $cycle: got the worker's TopMemoryContext total");
-        diag("cycle $cycle: TopMemoryContext total = " . (defined $total ? $total : 'undef'));
+        note("cycle $cycle: TopMemoryContext total = " . (defined $total ? $total : 'undef'));
         push @totals, $total;
         $log_offset = -s $node->logfile;
     }

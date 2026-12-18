@@ -37,6 +37,7 @@ static LWLock fakeHeaderLock;
  * non-default branch sets it explicitly.
  */
 char	   *vamana_launcher_database = "postgres";
+int			vamana_compact_threshold_pct = 10;
 
 static void
 InitFakeEntry(VamanaWorkerShmem *entry)

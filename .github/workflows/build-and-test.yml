@@ -87,6 +87,9 @@ jobs:
       - name: hardening-check
         run: ci/build_and_test.sh hardening-check
 
+      - name: test-modules
+        run: ci/build_and_test.sh test-modules
+
       - name: test-sql
         run: ci/build_and_test.sh test-sql
 
@@ -105,9 +108,11 @@ jobs:
             regression.diffs
             regression.out
             results/
+            test/modules/*/regression.diffs
+            test/modules/*/regression.out
+            test/modules/*/results/
             log/
             tmp_check/log/
-            log/
             ci/.workdir/postgres.log
           if-no-files-found: ignore
           retention-days: 7

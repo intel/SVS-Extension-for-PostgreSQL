@@ -108,7 +108,7 @@ ok($launcher_pid =~ /^\d+$/, "launcher running (pid=$launcher_pid)");
     chomp $pid_now;
     is($pid_now, 'NULL', 'slot reports no live worker (workerPid cleared by the drain)');
 
-    diag("heartbeat age at the moment of the probing INSERT: ${hb_age_ms} ms "
+    note("heartbeat age at the moment of the probing INSERT: ${hb_age_ms} ms "
        . "(NULL/empty means the drain cleared it -- heartbeat_ts is 0)");
 
     my $t0 = time();
@@ -116,7 +116,7 @@ ok($launcher_pid =~ /^\d+$/, "launcher running (pid=$launcher_pid)");
         "INSERT INTO r43_tbl (val) SELECT ARRAY[$array_sql]::vector;");
     my $elapsed_ms = int((time() - $t0) * 1000);
 
-    diag("INSERT rc=$rc after ${elapsed_ms} ms; stderr:\n$err") if $rc != 0;
+    note("INSERT rc=$rc after ${elapsed_ms} ms; stderr:\n$err") if $rc != 0;
 
     # The backend waits out the bounded startup timeout for the replacement
     # worker instead of hard-erroring on the spot.
@@ -196,7 +196,7 @@ ok($launcher_pid =~ /^\d+$/, "launcher running (pid=$launcher_pid)");
         wait_for_worker_db($node, 'postgres', 60);
     }
 
-    diag("svs_restart_worker rounds: $reproduced_bad_error/12 hit the false "
+    note("svs_restart_worker rounds: $reproduced_bad_error/12 hit the false "
        . "stale-heartbeat error, $any_insert_failed/12 saw any INSERT failure "
        . "($attempts INSERT attempts total)");
     diag("sample error:\n$sample_error") if $sample_error;

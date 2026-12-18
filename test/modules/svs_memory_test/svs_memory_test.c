@@ -394,9 +394,11 @@ PGDLLEXPORT PG_FUNCTION_INFO_V1(svs_memory_reconcile_resident);
 Datum
 svs_memory_reconcile_resident(PG_FUNCTION_ARGS)
 {
+	uint64		headroom = GetNonNegativeArgAsUint64(fcinfo, 3);
+
 	SvsMemoryReconcileResident(PG_GETARG_OID(0), PG_GETARG_OID(1),
 							   GetNonNegativeArgAsUint64(fcinfo, 2),
-							   GetNonNegativeArgAsUint64(fcinfo, 3));
+							   &headroom);
 	PG_RETURN_VOID();
 }
 
