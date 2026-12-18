@@ -639,6 +639,13 @@ SvsSetLauncherPid(pid_t pid)
 	VamanaWorkerShmemHeaderPtr->launcherPid = pid;
 }
 
+pid_t
+SvsGetLauncherPid(void)
+{
+	VamanaWorkerRequireShmemInitialized();
+	return VamanaWorkerShmemHeaderPtr->launcherPid;
+}
+
 void
 SvsKickLauncher(void)
 {
