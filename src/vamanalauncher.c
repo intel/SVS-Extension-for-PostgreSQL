@@ -88,6 +88,16 @@
 #define VAMANA_ORPHAN_SLOT_GRACE_MS			5000L
 
 /*
+ * Minimum spacing between NOTIFY-woken reconcile passes.  Any role that can
+ * connect to svs.launcher_database can NOTIFY, and every NOTIFY committed
+ * there sets this backend's latch whatever its channel; without a floor, a
+ * NOTIFY loop buys one full pass (catalog read plus a transaction per enabled
+ * database) per commit.  Each pass re-reads everything, so wakes landing
+ * inside this window lose nothing by being folded into the next one.
+ */
+#define VAMANA_LAUNCHER_MIN_PASS_INTERVAL_MS	100L
+
+/*
  * One tracked per-database worker: the handle returned by
  * RegisterDynamicBackgroundWorker is the authoritative liveness signal (via
  * GetBackgroundWorkerPid), never the slot's workerPid, which is set only once
@@ -313,6 +323,8 @@ ClearLauncherPidOnExit(int code, Datum arg)
 void
 VamanaLauncherMain(Datum main_arg)
 {
+	TimestampTz lastNotifyPass = 0;
+
 	pqsignal(SIGHUP, SignalHandlerForConfigReload);
 	pqsignal(SIGTERM, die);
 	BackgroundWorkerUnblockSignals();
@@ -364,6 +376,30 @@ VamanaLauncherMain(Datum main_arg)
 		int			rc;
 		long		naptime;
 
+		/*
+		 * Drain the async queue outside any transaction.  A latch set leaves
+		 * the queue un-consumed (notifyInterruptPending stays set, the SLRU
+		 * tail never advances for this backend); consuming it both avoids that
+		 * leak.  ProcessNotifyInterrupt refuses to run inside a
+		 * transaction, so it precedes the SPI read in the reconcile pass.
+		 *
+		 * The drain precedes ResetLatch so that the latch set by a NOTIFY
+		 * landing mid-drain, which the drain consumes, does not end the next
+		 * wait at once.  A NOTIFY landing after the drain but before
+		 * ResetLatch loses its latch set, which is safe: the notifier signals
+		 * only after its commit is visible, so the reconcile pass below sees
+		 * the change, and the leftover queue entry is drained on the next
+		 * wake.
+		 *
+		 * flush=false: the launcher has no client connection, so pq_flush()
+		 * would ERROR with "there is no client connection".  There is no
+		 * frontend to forward notifications to; draining the queue is all we
+		 * need.
+		 */
+		if (notifyInterruptPending)
+			lastNotifyPass = GetCurrentTimestamp();
+		ProcessNotifyInterrupt(false);
+
 		ResetLatch(MyLatch);
 		CHECK_FOR_INTERRUPTS();
 
@@ -372,20 +408,6 @@ VamanaLauncherMain(Datum main_arg)
 			ConfigReloadPending = false;
 			ProcessConfigFile(PGC_SIGHUP);
 		}
-
-		/*
-		 * Drain the async queue outside any transaction.  A latch set leaves
-		 * the queue un-consumed (notifyInterruptPending stays set, the SLRU
-		 * tail never advances for this backend); consuming it both avoids that
-		 * leak.  ProcessNotifyInterrupt refuses to run inside a
-		 * transaction, so it precedes the SPI read in the reconcile pass.
-		 *
-		 * flush=false: the launcher has no client connection, so pq_flush()
-		 * would ERROR with "there is no client connection".  There is no
-		 * frontend to forward notifications to; draining the queue is all we
-		 * need.
-		 */
-		ProcessNotifyInterrupt(false);
 
 		/*
 		 * Test hook: holds the launcher before it reconciles, so a crashed
@@ -401,7 +423,29 @@ VamanaLauncherMain(Datum main_arg)
 					   WL_LATCH_SET | WL_TIMEOUT | WL_EXIT_ON_PM_DEATH,
 					   naptime,
 					   PG_WAIT_EXTENSION);
-		(void) rc;
+
+		/*
+		 * Rate-limit NOTIFY wakes, which any role connected to the launcher
+		 * database can send.  Only a latch wake with a notification pending
+		 * and no reload pending is held, until the interval has passed since
+		 * the last pass that drained a notification.  The latch stays set
+		 * through the sleep, so the pass that follows serves every wake that
+		 * arrived meanwhile.  Omitting WL_LATCH_SET delays SIGTERM handling
+		 * by at most the interval.
+		 */
+		if ((rc & WL_LATCH_SET) && notifyInterruptPending &&
+			!ConfigReloadPending)
+		{
+			long		elapsed;
+
+			elapsed = TimestampDifferenceMilliseconds(lastNotifyPass,
+													  GetCurrentTimestamp());
+			if (elapsed < VAMANA_LAUNCHER_MIN_PASS_INTERVAL_MS)
+				(void) WaitLatch(MyLatch,
+								 WL_TIMEOUT | WL_EXIT_ON_PM_DEATH,
+								 VAMANA_LAUNCHER_MIN_PASS_INTERVAL_MS - elapsed,
+								 PG_WAIT_EXTENSION);
+		}
 	}
 }
 
