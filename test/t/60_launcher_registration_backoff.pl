@@ -5,12 +5,14 @@
 # refuses is retried on the launcher's backoff schedule.
 #
 # When max_worker_processes is exhausted, RegisterDynamicBackgroundWorker()
-# fails and the launcher has no worker to wait on.  The failure is charged to
-# the same per-database backoff as a crashed worker, so a burst of launcher
-# wakes (any NOTIFY in the launcher database is one) cannot turn into a burst
-# of "could not register" log lines, and the launcher's nap is cut to the time
-# left in the backoff, so a database that failed while the pool was full is
+# fails and the launcher has no worker to wait on.  The refusal is charged to a
+# per-database retry backoff of its own, separate from crash backoff, so a burst
+# of launcher wakes (any NOTIFY in the launcher database is one) cannot turn into
+# a burst of "could not register" log lines, and the launcher's nap is cut to the
+# time left in the backoff, so a database that failed while the pool was full is
 # registered promptly once the pool frees even if nothing wakes the launcher.
+# The refusals are forgotten once the registration succeeds, so a restart
+# requested afterwards is not delayed by them.
 #
 # The pool is exhausted with the parked search slots of svs_cpu_slots_test
 # rather than with enrolled databases: releasing them does not wake the
@@ -21,7 +23,7 @@ use warnings FATAL => 'all';
 use PostgreSQL::Test::Cluster;
 use PostgreSQL::Test::Utils;
 use Test::More;
-use Time::HiRes qw(time);
+use Time::HiRes qw(time usleep);
 
 use FindBin qw($Bin);
 use lib "$Bin/../perl";
@@ -39,6 +41,10 @@ my $BURST = 1500;
 # backoff, and the window is a few seconds, so this leaves room for jitter
 # while staying orders of magnitude under one-per-wake.
 my $MAX_FAILURE_LINES = 5;
+
+# Refusals to accumulate before the pool is freed.  The fourth refusal puts the
+# next retry 16 s out, well past the restart bound at the end of the file.
+my $REFUSALS_BEFORE_RELEASE = 4;
 
 # The unthrottled recovery path waits for the 180 s fallback nap.
 my $RECOVERY_BOUND_SECS = 60;
@@ -97,11 +103,6 @@ $node->safe_psql('postgres',
 ok($node->wait_for_log(qr/could not register worker for database "regdb5"/, $enroll_offset),
     'registration failure is logged for the database that does not fit');
 
-my $state = $node->safe_psql('postgres',
-    "SELECT worker_state FROM pg_stat_vamana_worker "
-  . "WHERE db_oid = (SELECT oid FROM pg_database WHERE datname = 'regdb5');");
-is($state, 'backoff', 'the database that failed to register reads backoff');
-
 # ---------------------------------------------------------------------------
 # A burst of launcher wakes while the pool stays exhausted.
 # ---------------------------------------------------------------------------
@@ -114,6 +115,19 @@ my $lines = failure_lines('regdb5', $burst_offset);
 cmp_ok($lines, '<=', $MAX_FAILURE_LINES,
     "$BURST launcher wakes produce at most $MAX_FAILURE_LINES registration failure lines (saw $lines)");
 
+# Let the refusals run up their delay (2 s, 4 s, 8 s, ...) so that a restart
+# requested after the registration succeeds would be visibly held back if the
+# refusals were still counted against it.
+my $refusals = 0;
+for my $i (1 .. 120)
+{
+    $refusals = failure_lines('regdb5', $enroll_offset);
+    last if $refusals >= $REFUSALS_BEFORE_RELEASE;
+    usleep(500_000);
+}
+cmp_ok($refusals, '>=', $REFUSALS_BEFORE_RELEASE,
+    "registration for regdb5 is refused $REFUSALS_BEFORE_RELEASE times before the pool frees");
+
 # ---------------------------------------------------------------------------
 # The pool frees without waking the launcher.
 # ---------------------------------------------------------------------------
@@ -123,6 +137,20 @@ my $pid = wait_for_worker_db($node, 'regdb5', 2 * $RECOVERY_BOUND_SECS);
 my $elapsed = sprintf("%.1f", time() - $t0);
 ok($pid =~ /^\d+$/ && $elapsed < $RECOVERY_BOUND_SECS,
     "worker for regdb5 running ${elapsed}s after the pool freed (bound ${RECOVERY_BOUND_SECS}s)");
+
+my $new_pid = $pid;
+$node->safe_psql('postgres', "SELECT svs_restart_worker('regdb5');");
+for my $i (1 .. 25)
+{
+    usleep(200_000);
+    $new_pid = $node->safe_psql('postgres',
+        "SELECT pid FROM pg_stat_activity "
+      . "WHERE backend_type = 'vamana worker' AND datname = 'regdb5';");
+    chomp $new_pid;
+    last if $new_pid =~ /^\d+$/ && $new_pid ne $pid;
+}
+ok($new_pid =~ /^\d+$/ && $new_pid ne $pid,
+    'a restart after the registration succeeded is not held back by the earlier refusals (new pid within 5 s)');
 
 $holder->quit;
 $node->stop;
