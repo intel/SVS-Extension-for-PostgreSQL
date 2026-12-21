@@ -56,9 +56,9 @@ only. See [USER_GUIDE.md §6.1 "Capacity"](USER_GUIDE.md#capacity) for the defau
 error you get if you enroll past the limit.
 
 Each backend slot holds a query vector buffer of `VAMANA_MAX_DIM` floats, 64 KB at pgvector's
-current limit of 16000 dimensions. The shared memory this takes is about `svs.max_databases` ×
-`MaxBackends` × 64 KB; for example, 8 databases and 250 backends use about 125 MiB. This is
-arithmetic, not a measurement.
+current limit of 16000 dimensions. The shared memory this takes is reserved at server startup and
+is about `svs.max_databases` × `MaxBackends` × 64 KB; for example, 8 databases and 250 backends
+use about 122 MiB.
 
 ## 2. Sizing `max_parallel_workers`
 

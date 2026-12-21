@@ -22,10 +22,15 @@
 #include "svs_vector_buffer.h"
 #include "svs_wrapper.h"
 
+/*
+ * Chosen in the preprocessor: Max() trips bugprone-branch-clone when both
+ * limits are equal.
+ */
+#if HALFVEC_MAX_DIM > VECTOR_MAX_DIM
+#define VAMANA_MAX_DIM HALFVEC_MAX_DIM
+#else
 #define VAMANA_MAX_DIM VECTOR_MAX_DIM
-
-StaticAssertDecl(HALFVEC_MAX_DIM <= VAMANA_MAX_DIM,
-				 "VAMANA_MAX_DIM must cover halfvec dimensions");
+#endif
 
 /* Support functions */
 #define VAMANA_DISTANCE_PROC 1

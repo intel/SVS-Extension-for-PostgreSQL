@@ -549,7 +549,10 @@ VamanaBuildSVSIndexGoverned(const VamanaSVSIndexParams *params,
 		 */
 		INJECTION_POINT("vamana-build-governed-pre-allocation", NULL);
 
-		/* Cannot fire while dimensions are capped at VAMANA_MAX_DIM; guards the multiplication. */
+		/*
+		 * Cannot fire while dimensions are capped at VAMANA_MAX_DIM; guards
+		 * the multiplication.
+		 */
 		if (bufferCapacity > 0 &&
 			(size_t) params->dimensions > SIZE_MAX / sizeof(float) / (size_t) bufferCapacity)
 			ereport(ERROR,
