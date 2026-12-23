@@ -193,7 +193,8 @@ typedef struct SVSMemoryBreakdown
 
 uint64		SVSGetIndexMemoryUsage(SVSIndexHandle index);
 void		SVSGetIndexMemoryBreakdown(SVSIndexHandle index, SVSMemoryBreakdown *out);
-void		SVSEstimateBuildMemory(SVSBuilderHandle builder, int numVectors, SVSMemoryBreakdown *out);
+void		SVSEstimateBuildMemory(SVSBuilderHandle builder, int numVectors, SVSMemoryBreakdown *out,
+								   uint64 *blockBytesOut);
 uint64		SVSComputeCapacityHeadroomVectors(const SVSBuildConfig *config);
 uint64		SVSEstimateSearchMemory(SVSBuilderHandle builder, int searchWindowSize, int numQueries, int numNeighbors,
 									int numVectors);

@@ -236,6 +236,55 @@ extern void SvsMemoryReserveBuild(Oid dbOid, Oid relid,
 								   uint64 buildPeak, uint64 residencyEstimate);
 
 /*
+ * Peak private memory of LeanVec's training step for numVectors rows of the
+ * given dimensions: the raw vector buffer, the copies of the training sample
+ * held during the SVD, and the two dimensions x dimensions float matrices of
+ * the SVD. Zero for an empty build.
+ */
+extern uint64 SvsLeanVecTrainingPeakBytes(int64 numVectors, int dimensions);
+
+typedef enum SvsBuildCompression
+{
+	SVS_BUILD_COMPRESSION_NONE,
+	SVS_BUILD_COMPRESSION_LVQ,
+	SVS_BUILD_COMPRESSION_LEANVEC,
+}			SvsBuildCompression;
+
+typedef struct SvsBuildMemoryRequest
+{
+	Oid			relid;
+	SvsBuildCompression compression;
+	int64		numVectors;
+	int64		bufferCapacity;
+	int			dimensions;
+	int			leanvecDims;
+	int			graphDegree;
+	uint64		blockBytes;
+	uint64		graphBytes;
+	uint64		dataBytes;
+	uint64		metadataBytes;
+}			SvsBuildMemoryRequest;
+
+typedef struct SvsBuildMemoryEstimate
+{
+	uint64		residency;
+	uint64		rawBuffer;
+	uint64		trainingPeak;
+	uint64		buildPeak;
+	const char *peakPhase;
+}			SvsBuildMemoryEstimate;
+
+extern SvsBuildMemoryEstimate SvsMemoryEstimateBuild(const SvsBuildMemoryRequest *request);
+
+/*
+ * Estimates the build's peak memory, reserves it against svs.max_build_memory
+ * and this database's residency budget, and raises an ERROR naming the GUC
+ * when the build does not fit. Returns the reserved build peak, which the
+ * caller passes to SvsMemoryConfirmBuild.
+ */
+extern uint64 SvsMemoryAdmitBuild(const SvsBuildMemoryRequest *request);
+
+/*
  * A no-op when reltuples <= 0 (never analyzed); SvsMemoryReserveBuild is
  * still the authoritative gate either way.
  */

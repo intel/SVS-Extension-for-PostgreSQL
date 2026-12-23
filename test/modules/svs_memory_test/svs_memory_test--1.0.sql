@@ -91,6 +91,23 @@ CREATE FUNCTION svs_memory_check_estimated_build_size(reltuples float8, dimensio
 RETURNS void
 AS 'MODULE_PATHNAME' LANGUAGE C STRICT;
 
+CREATE FUNCTION svs_memory_estimate_build(
+    relid oid, compression text, num_vectors bigint, buffer_capacity bigint, dimensions int,
+    leanvec_dims int, graph_degree int, block_bytes bigint,
+    graph_bytes bigint, data_bytes bigint, metadata_bytes bigint,
+    OUT residency bigint, OUT raw_buffer bigint, OUT training_peak bigint, OUT build_peak bigint,
+    OUT peak_phase text
+) RETURNS record
+AS 'MODULE_PATHNAME' LANGUAGE C STRICT;
+
+CREATE FUNCTION svs_memory_estimate_build_raw_compression(compression int)
+RETURNS bigint
+AS 'MODULE_PATHNAME' LANGUAGE C STRICT;
+
+CREATE FUNCTION svs_memory_leanvec_training_peak(num_vectors bigint, dimensions int)
+RETURNS bigint
+AS 'MODULE_PATHNAME' LANGUAGE C STRICT;
+
 CREATE FUNCTION svs_memory_confirm_build(db_oid oid, relid oid, build_peak bigint, measured_residency_bytes bigint)
 RETURNS boolean
 AS 'MODULE_PATHNAME' LANGUAGE C STRICT;
