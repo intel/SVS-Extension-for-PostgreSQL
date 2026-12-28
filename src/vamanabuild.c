@@ -371,9 +371,10 @@ SvsBuildCompressionFromReloption(int compressionType)
 			return SVS_BUILD_COMPRESSION_LVQ;
 		case VAMANA_COMPRESSION_LEANVEC:
 			return SVS_BUILD_COMPRESSION_LEANVEC;
+		default:
+			elog(ERROR, "unrecognized compression type: %d", compressionType);
 	}
 
-	elog(ERROR, "unrecognized compression type: %d", compressionType);
 	pg_unreachable();
 }
 

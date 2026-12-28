@@ -870,7 +870,7 @@ TranslatorMapsBytes(uint64 rows)
 {
 	if (rows == 0)
 		return 0;
-	return mul_size(TRANSLATOR_MAP_COUNT * TRANSLATOR_MAP_BUCKET_BYTES,
+	return mul_size(mul_size(TRANSLATOR_MAP_COUNT, TRANSLATOR_MAP_BUCKET_BYTES),
 					pg_nextpower2_64(mul_size(TRANSLATOR_MAP_BUCKETS_PER_ROW, rows)));
 }
 
