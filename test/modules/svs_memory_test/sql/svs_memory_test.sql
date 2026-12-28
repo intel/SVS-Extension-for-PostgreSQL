@@ -1021,3 +1021,103 @@ SELECT svs_memory_check_estimated_build_size((:build_ceiling / 16 + 1)::float8, 
 -- An unanalyzed table (reltuples <= 0) is not checked here.
 SELECT svs_memory_check_estimated_build_size(0, 999999999);
 SELECT svs_memory_check_estimated_build_size(-1, 999999999);
+
+-- LeanVec training peak: few rows against many dimensions, three sample copies.
+-- (600 + 3 * 600) * 8192 * 4 + 2 * 8192^2 * 4
+SELECT svs_memory_leanvec_training_peak(600, 8192);
+
+-- Sample rows exactly at 5/8 of the dimensions: still three copies.
+-- (2560 + 3 * 2560) * 4096 * 4 + 2 * 4096^2 * 4
+SELECT svs_memory_leanvec_training_peak(2560, 4096);
+
+-- One row past that point: two copies.
+-- (2561 + 2 * 2561) * 4096 * 4 + 2 * 4096^2 * 4
+SELECT svs_memory_leanvec_training_peak(2561, 4096);
+
+-- More rows than dimensions: two copies.
+-- (20000 + 2 * 20000) * 4096 * 4 + 2 * 4096^2 * 4
+SELECT svs_memory_leanvec_training_peak(20000, 4096);
+
+-- Above the sample cap the sample copies stop growing; the raw buffer does not.
+-- (200000 + 2 * 100000) * 4096 * 4 + 2 * 4096^2 * 4
+SELECT svs_memory_leanvec_training_peak(200000, 4096);
+
+-- The pgvector dimension limit.
+-- (30000 + 2 * 30000) * 16000 * 4 + 2 * 16000^2 * 4
+SELECT svs_memory_leanvec_training_peak(30000, 16000);
+
+-- An empty build has no training step.
+SELECT svs_memory_leanvec_training_peak(0, 16000);
+SELECT svs_memory_leanvec_training_peak(-1, 16000);
+SELECT svs_memory_leanvec_training_peak(600, 0);
+
+-- A row count that overflows the byte arithmetic is refused, not wrapped.
+DO $$
+BEGIN
+    PERFORM svs_memory_leanvec_training_peak(9223372036854775807, 16000);
+    RAISE EXCEPTION 'overflow was not refused';
+EXCEPTION WHEN program_limit_exceeded THEN
+    RAISE NOTICE 'overflow refused';
+END $$;
+
+SELECT * FROM svs_memory_estimate_build(1, 'none', 10000, 10000, 128, -1, 32, 0, 4325376, 8388608, 250004);
+
+SELECT * FROM svs_memory_estimate_build(1, 'lvq', 10000, 10000, 128, -1, 32, 0, 4325376, 8388608, 250004);
+
+SELECT * FROM svs_memory_estimate_build(1, 'leanvec', 600, 600, 16000, -1, 64, 67108864, 8519680, 32945152, 15004);
+
+SELECT * FROM svs_memory_estimate_build(1, 'leanvec', 600, 600, 16000, 8000, 64, 67108864, 8519680, 32945152, 15004);
+
+SELECT * FROM svs_memory_estimate_build(1, 'leanvec', 600, 600, 16000, 16000, 64, 67108864, 8519680, 32945152, 15004);
+
+SELECT * FROM svs_memory_estimate_build(1, 'leanvec', 500000, 500000, 128, -1, 128, 536870912, 270532608, 593494016, 12500004);
+
+SELECT * FROM svs_memory_estimate_build(1, 'leanvec', 500000, 500000, 1536, -1, 32, 536870912, 268435456, 1633681408, 12500004);
+
+SELECT * FROM svs_memory_estimate_build(1, 'leanvec', 500000, 500000, 1536, -1, 32, 536870912, 268435456, 104857600, 12500004);
+
+SELECT * FROM svs_memory_estimate_build(1, 'leanvec', 600, 600, 1536, -1, 64, 4194304, 2097152, 4194304, 15004);
+
+SELECT * FROM svs_memory_estimate_build(1, 'leanvec', 10000, 10000, 128, -1, 16, 65536, 1310720, 2621440, 209715200);
+
+SELECT * FROM svs_memory_estimate_build(1, 'leanvec', 500000, 999996, 128, -1, 128, 536870912, 270532608, 593494016, 12500004);
+
+SELECT * FROM svs_memory_estimate_build(1, 'leanvec', 600, 600, 4096, 4096, 64, 4194304, 2097152, 4194304, 15004);
+
+SELECT * FROM svs_memory_estimate_build(1, 'leanvec', 0, 0, 128, -1, 32, 0, 0, 0, 0);
+
+SELECT * FROM svs_memory_estimate_build(1, 'leanvec', 500000, 500000, 128, -1, 128, 128, 270532608, 593494016, 12500004);
+
+SELECT * FROM svs_memory_estimate_build(1, 'leanvec', 600, 600, 1, -1, 32, 4096, 65536, 4096, 15004);
+
+DO $$
+BEGIN
+    PERFORM svs_memory_estimate_build(1, 'leanvec', 1, 1, 1400000000, 1400000000, 32, 0, 1, 1, 1);
+    RAISE EXCEPTION 'phase overflow was not refused';
+EXCEPTION WHEN program_limit_exceeded THEN
+    RAISE NOTICE 'phase overflow refused';
+END $$;
+
+DO $$
+BEGIN
+    PERFORM svs_memory_estimate_build_raw_compression(99);
+    RAISE EXCEPTION 'unknown compression was not refused';
+EXCEPTION WHEN internal_error THEN
+    RAISE NOTICE 'unknown compression refused';
+END $$;
+
+DO $$
+BEGIN
+    PERFORM svs_memory_estimate_build(1, 'none', 600, 600, 128, -1, 32, 0, 0, 0, 0);
+    RAISE EXCEPTION 'zero estimate was not refused';
+EXCEPTION WHEN internal_error THEN
+    RAISE NOTICE 'zero estimate refused';
+END $$;
+
+DO $$
+BEGIN
+    PERFORM svs_memory_estimate_build(1, 'none', 600, 9223372036854775807, 16000, -1, 32, 0, 1, 1, 1);
+    RAISE EXCEPTION 'overflow was not refused';
+EXCEPTION WHEN program_limit_exceeded THEN
+    RAISE NOTICE 'overflow refused';
+END $$;

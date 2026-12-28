@@ -13,6 +13,7 @@
 
 #include "postgres.h"
 
+#include "access/htup_details.h"
 #include "funcapi.h"
 #include "utils/builtins.h"
 
@@ -322,6 +323,83 @@ svs_memory_check_estimated_build_size(PG_FUNCTION_ARGS)
 {
 	SvsMemoryCheckEstimatedBuildSize(PG_GETARG_FLOAT8(0), PG_GETARG_INT32(1));
 	PG_RETURN_VOID();
+}
+
+static SvsBuildCompression
+BuildCompressionFromName(const char *name)
+{
+	if (strcmp(name, "none") == 0)
+		return SVS_BUILD_COMPRESSION_NONE;
+	if (strcmp(name, "lvq") == 0)
+		return SVS_BUILD_COMPRESSION_LVQ;
+	if (strcmp(name, "leanvec") == 0)
+		return SVS_BUILD_COMPRESSION_LEANVEC;
+	ereport(ERROR,
+			(errcode(ERRCODE_INVALID_PARAMETER_VALUE),
+			 errmsg("unrecognized compression \"%s\"", name)));
+	pg_unreachable();
+}
+
+PGDLLEXPORT PG_FUNCTION_INFO_V1(svs_memory_estimate_build);
+Datum
+svs_memory_estimate_build(PG_FUNCTION_ARGS)
+{
+	SvsBuildMemoryRequest request = {
+		.relid = PG_GETARG_OID(0),
+		.compression = BuildCompressionFromName(text_to_cstring(PG_GETARG_TEXT_PP(1))),
+		.numVectors = PG_GETARG_INT64(2),
+		.bufferCapacity = PG_GETARG_INT64(3),
+		.dimensions = PG_GETARG_INT32(4),
+		.leanvecDims = PG_GETARG_INT32(5),
+		.graphDegree = PG_GETARG_INT32(6),
+		.blockBytes = GetNonNegativeArgAsUint64(fcinfo, 7),
+		.graphBytes = GetNonNegativeArgAsUint64(fcinfo, 8),
+		.dataBytes = GetNonNegativeArgAsUint64(fcinfo, 9),
+		.metadataBytes = GetNonNegativeArgAsUint64(fcinfo, 10),
+	};
+	SvsBuildMemoryEstimate estimate = SvsMemoryEstimateBuild(&request);
+	TupleDesc	tupdesc;
+	Datum		values[5];
+	bool		nulls[5] = {false, false, false, false, false};
+
+	if (get_call_result_type(fcinfo, NULL, &tupdesc) != TYPEFUNC_COMPOSITE)
+		elog(ERROR, "return type must be a row type");
+
+	values[0] = Int64GetDatum((int64) estimate.residency);
+	values[1] = Int64GetDatum((int64) estimate.rawBuffer);
+	values[2] = Int64GetDatum((int64) estimate.trainingPeak);
+	values[3] = Int64GetDatum((int64) estimate.buildPeak);
+	values[4] = CStringGetTextDatum(estimate.peakPhase);
+
+	PG_RETURN_DATUM(HeapTupleGetDatum(heap_form_tuple(tupdesc, values, nulls)));
+}
+
+PGDLLEXPORT PG_FUNCTION_INFO_V1(svs_memory_estimate_build_raw_compression);
+Datum
+svs_memory_estimate_build_raw_compression(PG_FUNCTION_ARGS)
+{
+	SvsBuildMemoryRequest request = {
+		.relid = 1,
+		.compression = (SvsBuildCompression) PG_GETARG_INT32(0),
+		.numVectors = 600,
+		.bufferCapacity = 600,
+		.dimensions = 128,
+		.leanvecDims = -1,
+		.graphDegree = 32,
+		.graphBytes = 1,
+		.dataBytes = 1,
+		.metadataBytes = 1,
+	};
+
+	PG_RETURN_INT64((int64) SvsMemoryEstimateBuild(&request).buildPeak);
+}
+
+PGDLLEXPORT PG_FUNCTION_INFO_V1(svs_memory_leanvec_training_peak);
+Datum
+svs_memory_leanvec_training_peak(PG_FUNCTION_ARGS)
+{
+	PG_RETURN_INT64((int64) SvsLeanVecTrainingPeakBytes(PG_GETARG_INT64(0),
+														PG_GETARG_INT32(1)));
 }
 
 PGDLLEXPORT PG_FUNCTION_INFO_V1(svs_memory_confirm_build);

@@ -53,7 +53,7 @@ TESTS = $(filter-out $(addprefix test/sql/,$(addsuffix .sql,$(HW_TESTS))),$(wild
 # Same hardware limitation, TAP side: these files build real LeanVec/LVQ
 # indexes. Excluded from the default 'prove_installcheck' file list so it
 # never attempts them; run via 'make prove_installcheck-hw'.
-HW_TAP_TESTS = test/t/39_persistence_compression.pl test/t/44_build_memory_calibration_compression.pl
+HW_TAP_TESTS = test/t/39_persistence_compression.pl test/t/44_build_memory_calibration_compression.pl test/t/82_build_memory_leanvec_training.pl
 REGRESS = $(patsubst test/sql/%.sql,%,$(TESTS))
 # Load pgvector first (for vector/halfvec types), then this extension
 REGRESS_OPTS = --inputdir=test --load-extension=vector --load-extension=$(EXTENSION)

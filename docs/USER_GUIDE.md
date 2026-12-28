@@ -180,7 +180,7 @@ LIMIT 5;
 | `vector`    | `vector_l2_ops`     | `vector_ip_ops`      | `vector_cosine_ops`     |
 | `halfvec`   | `halfvec_l2_ops`    | `halfvec_ip_ops`     | `halfvec_cosine_ops`    |
 
-**Maximum dimensions:** 2000 for the Vamana index.
+**Maximum dimensions:** 16000 for the Vamana index, the same as pgvector's limit for `vector` and `halfvec`.
 
 **Storage format:** An uncompressed `halfvec` index is stored as float16, so it occupies roughly half the resident bytes of the same data in a `vector` column. Under `compression_type` 1 or 2 the compressed format governs the stored size for both column types.
 
@@ -202,7 +202,7 @@ These parameters are specified in the `WITH (...)` clause of `CREATE INDEX` and 
 | `compression_type` | integer | `0` | 0 – 2 | `0` = none, `1` = LeanVec, `2` = LVQ. |
 | `compression_primary` | integer | `4` | see §5.2 | Primary quantization precision, under either scheme. |
 | `compression_secondary` | integer | `8` | see §5.2 | LeanVec secondary quantization, or the LVQ residual (`0` = no residual, LVQ only). |
-| `leanvec_dims` | integer | `-1` | -1 – 2000 | Reduced dimensions for LeanVec. `-1` = `dimensions / 2`. Ignored under LVQ. |
+| `leanvec_dims` | integer | `-1` | -1 – 16000 | Reduced dimensions for LeanVec. `-1` = `dimensions / 2`. Ignored under LVQ. |
 
 ### 4.3 Query-Time Parameters
 
@@ -389,7 +389,7 @@ For LVQ an 8-bit primary carries no residual, so `compression_primary = 8` requi
 | Value | Meaning |
 |-------|---------|
 | `-1`  | Automatically use `original_dimensions / 2` |
-| `1` to `2000` | Explicit reduced dimension count (should be less than the original dimensions; the server does not check this) |
+| `1` to `16000` | Explicit reduced dimension count (should be less than the original dimensions; the server does not check this) |
 
 More aggressive reduction (smaller `leanvec_dims`) saves more memory but may reduce recall. The default of `D/2` is a good starting point for most embedding models.
 
@@ -1221,7 +1221,7 @@ If your workload already uses the HNSW index, this table helps you decide whethe
 | Incremental inserts update graph | Yes | Yes (via SVS dynamic API) |
 | Intel AVX-512 optimization | No | Yes |
 | Supported distance metrics | L2, inner product, cosine, L1 | L2, inner product, cosine |
-| Max dimensions | 2000 (`vector`), 4000 (`halfvec`) | 2000 (`vector` and `halfvec`) |
+| Max dimensions | 2000 (`vector`), 4000 (`halfvec`) | 16000 (`vector` and `halfvec`) |
 
 ### Benchmarks
 
@@ -1251,7 +1251,7 @@ For benchmark results, see the [project wiki](https://github.com/intel/SVS-Exten
 | `compression_type` | `0` | `0` | `2` | 0=none, 1=leanvec, 2=lvq |
 | `compression_primary` | `4` | `-8` | `8` | One of: 4, -4, 8, -8 (the server checks the allowed set at build time) |
 | `compression_secondary` | `8` | `-8` | `8` | One of: 4, -4, 8, -8, plus 0 (no residual, LVQ only). LeanVec: ≥ primary precision. LVQ: pairs (4,0), (8,0), (4,4), (4,8) only |
-| `leanvec_dims` | `-1` | `-1` | `2000` | Reduced dims; -1 = dimensions/2. LeanVec only |
+| `leanvec_dims` | `-1` | `-1` | `16000` | Reduced dims; -1 = dimensions/2. LeanVec only |
 
 ### Session GUC Parameters (`SET …`)
 

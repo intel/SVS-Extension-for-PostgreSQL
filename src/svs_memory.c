@@ -21,10 +21,15 @@
 
 #include "postgres.h"
 
+#include <math.h>
+
 #include "commands/dbcommands.h"
+#include "common/int.h"
+#include "port/pg_bitutils.h"
 #include "miscadmin.h"
 #include "storage/proc.h"
 #include "storage/procarray.h"
+#include "storage/shmem.h"
 #include "utils/backend_status.h"
 #include "utils/errcodes.h"
 #include "utils/timestamp.h"
@@ -580,6 +585,461 @@ SvsMemoryReserveBuild(Oid dbOid, Oid relid, uint64 buildPeak, uint64 residencyEs
 	reservation->state = isRebuild ? SVS_MEM_REBUILDING : SVS_MEM_RESERVED;
 
 	LWLockRelease(&entry->memLock);
+}
+
+/*
+ * The build-peak margin is a calibrated 15%. buildPeak/6 is ~16.7%, the
+ * smallest integer divisor whose margin does not fall below 15% (7 would
+ * give only ~14.3%, undershooting the calibrated figure).
+ */
+#define SVS_BUILD_MEMORY_MARGIN_DIVISOR 6
+
+/*
+ * Per-backend baseline: PostgreSQL/SVS/MKL build-time working set that
+ * SVSEstimateBuildMemory's residency breakdown does not account for and
+ * that does not scale with rawBuffer, the only fixed-cost term in the
+ * build-peak estimate. Scales with vector dimensionality, not
+ * compression_type. Measured on the single growable vector buffer, priced
+ * by allocated capacity: compression none, LeanVec and LVQ, both vector
+ * and halfvec storage, row counts 10k/100k/500k, graph_degree 32/128,
+ * tables freshly VACUUM ANALYZEd so buffer capacity matches the row count
+ * exactly, at exactly the three dimensions below; see SvsDimBaselineBytes
+ * for how an unmeasured dimension is charged. This term is an order of
+ * magnitude larger than a fresh idle backend's own RSS, so it is real
+ * SVS/MKL build-time working set, not per-backend connection overhead;
+ * three measured dimensions cannot separate the two further. Each value is
+ * the largest shortfall (measured peak RSS minus residency plus rawBuffer)
+ * observed at that dimension, so the baseline alone is already an exact
+ * upper bound (worst measured ratio 1.0000, before margin) with no
+ * adjustment needed, and cannot under-predict at a dimension it measured.
+ */
+static const struct { int dims; double baseline_mb; } SvsDimBaselineTable[] = {
+	{ 128,  107.03 },
+	{ 768,  221.74 },
+	{ 1536, 223.20 },
+};
+
+/*
+ * Dimension-dependent adjustment to rawBuffer, shared by every
+ * compression_type. At every measured dimension the baseline term alone
+ * already upper-bounds every measured configuration, so this multiplier
+ * is zero at all three points. Kept as a table, rather than removed, so a
+ * future dimension whose shortfall genuinely grows with rawBuffer has
+ * somewhere to record a nonzero value without changing the estimate's
+ * shape.
+ */
+static const struct { int dims; double raw_multiplier; } SvsDimAdjustmentTable[] = {
+	{ 128,  0.0 },			/* fitted <= 0, clamped to zero */
+	{ 768,  0.0 },			/* fitted <= 0, clamped to zero */
+	{ 1536, 0.0 },			/* fitted <= 0, clamped to zero */
+};
+
+/*
+ * Only 128, 768 and 1536 dimensions were measured, and interpolation across
+ * three points is not supported by the data: the true progression across
+ * dimensions decelerates, and three points cannot distinguish a curve from
+ * noise well enough to fit one safely. So an unmeasured dimension is
+ * charged the maximum value in the table rather than the nearest neighbour
+ * or an interpolated one, on every one of these tables independently.
+ * That upper envelope is the only rule available from three points that
+ * cannot under-predict at a dimension none of them measured; it is
+ * conservative by construction, not by tuning, and it should be replaced by
+ * real measurements at additional dimensions rather than by a fitted curve.
+ */
+static double
+SvsDimBaselineBytes(int dimensions)
+{
+	double		maxMb = 0;
+
+	for (int i = 0; i < lengthof(SvsDimBaselineTable); i++)
+	{
+		if (SvsDimBaselineTable[i].dims == dimensions)
+			return SvsDimBaselineTable[i].baseline_mb * 1024 * 1024;
+		maxMb = Max(maxMb, SvsDimBaselineTable[i].baseline_mb);
+	}
+	return maxMb * 1024 * 1024;
+}
+
+static double
+SvsDimAdjustmentMultiplier(int dimensions)
+{
+	double		maxMultiplier = 0;
+
+	for (int i = 0; i < lengthof(SvsDimAdjustmentTable); i++)
+	{
+		if (SvsDimAdjustmentTable[i].dims == dimensions)
+			return SvsDimAdjustmentTable[i].raw_multiplier;
+		maxMultiplier = Max(maxMultiplier, SvsDimAdjustmentTable[i].raw_multiplier);
+	}
+	return maxMultiplier;
+}
+
+/*
+ * Adds a and b, raising an admission-time error naming relid rather than
+ * silently wrapping, since every term downstream of this sum multiplies
+ * numVectors by dimensions and a wrapped sum would under-predict the one
+ * number this gate exists to get right.
+ */
+static uint64
+SvsBuildPeakCheckedAdd(uint64 a, uint64 b, Oid relid)
+{
+	uint64		result;
+
+	if (pg_add_u64_overflow(a, b, &result))
+		ereport(ERROR,
+				(errcode(ERRCODE_PROGRAM_LIMIT_EXCEEDED),
+				 errmsg("build memory estimate for index %u overflowed", relid)));
+	return result;
+}
+
+#define LEANVEC_TRAINING_SAMPLE_ROWS	100000
+#define SVD_DXD_MATRIX_COUNT			2
+#define SAMPLE_COPIES_FEW_ROWS			3
+#define SAMPLE_COPIES_MANY_ROWS			2
+
+static Size
+FloatMatrixBytes(uint64 rows, uint64 columns)
+{
+	return mul_size(mul_size(rows, columns), sizeof(float));
+}
+
+/* LAPACK's sgesvd changes path once columns are at least 1.6 (8/5) times rows */
+static bool
+SampleHasFarFewerRowsThanDimensions(uint64 sampleRows, uint64 dimensions)
+{
+	return sampleRows * 8 <= dimensions * 5;
+}
+
+uint64
+SvsLeanVecTrainingPeakBytes(int64 numVectors, int dimensions)
+{
+	uint64		rows;
+	uint64		dims;
+	uint64		sampleRows;
+	uint64		sampleCopies;
+	Size		rawBufferBytes;
+	Size		sampleCopiesBytes;
+	Size		svdMatricesBytes;
+
+	if (numVectors <= 0 || dimensions <= 0)
+		return 0;
+
+	rows = (uint64) numVectors;
+	dims = (uint64) dimensions;
+	sampleRows = Min(rows, LEANVEC_TRAINING_SAMPLE_ROWS);
+	sampleCopies = SampleHasFarFewerRowsThanDimensions(sampleRows, dims) ?
+		SAMPLE_COPIES_FEW_ROWS : SAMPLE_COPIES_MANY_ROWS;
+
+	rawBufferBytes = FloatMatrixBytes(rows, dims);
+	sampleCopiesBytes = mul_size(sampleCopies, FloatMatrixBytes(sampleRows, dims));
+	svdMatricesBytes = mul_size(SVD_DXD_MATRIX_COUNT, FloatMatrixBytes(dims, dims));
+
+	return add_size(add_size(rawBufferBytes, sampleCopiesBytes), svdMatricesBytes);
+}
+
+static uint64
+BuildRawBufferBytes(const SvsBuildMemoryRequest *request)
+{
+	if (request->bufferCapacity > 0 &&
+		(uint64) request->dimensions > UINT64_MAX / sizeof(float) / (uint64) request->bufferCapacity)
+		ereport(ERROR,
+				(errcode(ERRCODE_PROGRAM_LIMIT_EXCEEDED),
+				 errmsg("vector dataset too large to index "
+						"(" INT64_FORMAT " vectors x %d dimensions exceeds memory limit)",
+						request->numVectors, request->dimensions)));
+
+	return (uint64) request->bufferCapacity * request->dimensions * sizeof(float);
+}
+
+static uint64
+BuildResidencyBytes(const SvsBuildMemoryRequest *request)
+{
+	uint64		residency;
+
+	residency = SvsBuildPeakCheckedAdd(request->graphBytes, request->dataBytes,
+									   request->relid);
+	residency = SvsBuildPeakCheckedAdd(residency, request->metadataBytes,
+									   request->relid);
+
+	if (request->numVectors > 0 && residency == 0)
+		ereport(ERROR,
+				(errcode(ERRCODE_INTERNAL_ERROR),
+				 errmsg("build memory estimate for index %u is implausible",
+						request->relid),
+				 errdetail("SVS reported a zero-byte estimate for a " INT64_FORMAT "-vector build.",
+						   request->numVectors)));
+	return residency;
+}
+
+static uint64
+CalibratedBuildPeak(const SvsBuildMemoryRequest *request,
+					const SvsBuildMemoryEstimate *estimate)
+{
+	uint64		peak;
+	uint64		term;
+
+	peak = SvsBuildPeakCheckedAdd(estimate->residency, estimate->rawBuffer, request->relid);
+	peak = SvsBuildPeakCheckedAdd(peak,
+								  (uint64) SvsDimBaselineBytes(request->dimensions),
+								  request->relid);
+	term = (uint64) ceil(SvsDimAdjustmentMultiplier(request->dimensions) *
+						 (double) estimate->rawBuffer);
+	return SvsBuildPeakCheckedAdd(peak, term, request->relid);
+}
+
+static uint64
+AddCalibratedMargin(uint64 peak, Oid relid)
+{
+	return SvsBuildPeakCheckedAdd(peak, peak / SVS_BUILD_MEMORY_MARGIN_DIVISOR, relid);
+}
+
+static uint64
+EstimateUncompressedPeak(const SvsBuildMemoryRequest *request,
+						 SvsBuildMemoryEstimate *estimate)
+{
+	estimate->peakPhase = "calibrated";
+	return AddCalibratedMargin(CalibratedBuildPeak(request, estimate), request->relid);
+}
+
+static uint64
+EstimateLVQPeak(const SvsBuildMemoryRequest *request,
+				SvsBuildMemoryEstimate *estimate)
+{
+	estimate->peakPhase = "calibrated";
+	return AddCalibratedMargin(CalibratedBuildPeak(request, estimate), request->relid);
+}
+
+#define LEANVEC_MARGIN_DIVISOR					12
+#define LEANVEC_MIN_MARGIN_BYTES				((uint64) 100 * 1024 * 1024)
+#define LEANVEC_PROJECTION_MATRIX_COUNT			2
+#define LEANVEC_ASSEMBLY_MATRIX_COUNT			3
+#define LEANVEC_BATCH_ROWS_DIVISOR				10
+#define LEANVEC_BATCH_MIN_ROWS					1000
+#define LEANVEC_BATCH_MAX_ROWS					1000000
+#define TRANSLATOR_MAP_COUNT					2
+#define TRANSLATOR_MAP_BUCKET_BYTES				24
+#define TRANSLATOR_MAP_BUCKETS_PER_ROW			2
+#define END_OF_BUILD_BUFFER_MIN_DEGREE			4
+#define END_OF_BUILD_BUFFER_BYTES_PER_DEGREE_NUM	((uint64) 61 * 1024 * 1024)
+#define END_OF_BUILD_BUFFER_BYTES_PER_DEGREE_DEN	80
+
+typedef struct LeanVecPhaseInput
+{
+	const SvsBuildMemoryRequest *request;
+	uint64		rows;
+	uint64		sampleRows;
+	uint64		dims;
+	uint64		reducedDims;
+	Size		rawBuffer;
+	Size		residency;
+}			LeanVecPhaseInput;
+
+static uint64
+LeanVecReducedDims(const SvsBuildMemoryRequest *request)
+{
+	if (request->leanvecDims > 0)
+		return (uint64) request->leanvecDims;
+	return (uint64) Max(request->dimensions / 2, 1);
+}
+
+static Size
+LeanVecProjectionBytes(const LeanVecPhaseInput *in)
+{
+	return mul_size(LEANVEC_PROJECTION_MATRIX_COUNT, FloatMatrixBytes(in->dims, in->reducedDims));
+}
+
+static uint64
+LeanVecConversionBatchRows(uint64 rows)
+{
+	uint64		batchRows = rows / LEANVEC_BATCH_ROWS_DIVISOR;
+
+	batchRows = Min(Max(batchRows, LEANVEC_BATCH_MIN_ROWS), LEANVEC_BATCH_MAX_ROWS);
+	return Min(rows, batchRows);
+}
+
+static uint64
+LeanVecReducedRowsPerBlock(uint64 blockBytes, uint64 reducedDims)
+{
+	uint64		rows = blockBytes / FloatMatrixBytes(1, reducedDims);
+
+	return rows == 0 ? 1 : pg_prevpower2_64(rows);
+}
+
+static Size
+TranslatorMapsBytes(uint64 rows)
+{
+	if (rows == 0)
+		return 0;
+	return mul_size(mul_size(TRANSLATOR_MAP_COUNT, TRANSLATOR_MAP_BUCKET_BYTES),
+					pg_nextpower2_64(mul_size(TRANSLATOR_MAP_BUCKETS_PER_ROW, rows)));
+}
+
+static Size
+EndOfBuildBufferBytes(int graphDegree)
+{
+	uint64		degrees = (uint64) Max(graphDegree - END_OF_BUILD_BUFFER_MIN_DEGREE, 0);
+
+	return mul_size(degrees, END_OF_BUILD_BUFFER_BYTES_PER_DEGREE_NUM) /
+		END_OF_BUILD_BUFFER_BYTES_PER_DEGREE_DEN;
+}
+
+static Size
+LeanVecMatrixExtractionPhase(const LeanVecPhaseInput *in)
+{
+	Size		size = in->rawBuffer;
+
+	size = add_size(size, FloatMatrixBytes(in->sampleRows, in->dims));
+	size = add_size(size, FloatMatrixBytes(in->dims, in->dims));
+	return add_size(size, FloatMatrixBytes(in->dims, in->reducedDims));
+}
+
+static Size
+LeanVecMatrixAssemblyPhase(const LeanVecPhaseInput *in)
+{
+	return add_size(in->rawBuffer,
+					mul_size(LEANVEC_ASSEMBLY_MATRIX_COUNT,
+							 FloatMatrixBytes(in->dims, in->reducedDims)));
+}
+
+static Size
+LeanVecReducedCopyBytes(const LeanVecPhaseInput *in)
+{
+	uint64		rowsPerBlock = LeanVecReducedRowsPerBlock(in->request->blockBytes,
+														  in->reducedDims);
+	uint64		blocks = in->rows / rowsPerBlock + (in->rows % rowsPerBlock != 0);
+
+	return FloatMatrixBytes(mul_size(blocks, rowsPerBlock), in->reducedDims);
+}
+
+static Size
+LeanVecConversionPhase(const LeanVecPhaseInput *in)
+{
+	uint64		batchRows = LeanVecConversionBatchRows(in->rows);
+	Size		size = add_size(in->rawBuffer, LeanVecProjectionBytes(in));
+
+	size = add_size(size, LeanVecReducedCopyBytes(in));
+	return add_size(size, FloatMatrixBytes(batchRows, add_size(in->dims, in->reducedDims)));
+}
+
+static Size
+LeanVecPreGraphPhase(const LeanVecPhaseInput *in)
+{
+	Size		size = add_size(in->rawBuffer, LeanVecProjectionBytes(in));
+
+	size = add_size(size, in->request->dataBytes);
+	return add_size(size, LeanVecReducedCopyBytes(in));
+}
+
+static Size
+LeanVecGraphBuildPhase(const LeanVecPhaseInput *in)
+{
+	return add_size(add_size(in->rawBuffer, LeanVecProjectionBytes(in)), in->residency);
+}
+
+static Size
+LeanVecPostBuildPhase(const LeanVecPhaseInput *in)
+{
+	Size		size = add_size(in->rawBuffer, LeanVecProjectionBytes(in));
+
+	size = add_size(size, in->request->dataBytes);
+	size = add_size(size, in->request->graphBytes);
+	size = add_size(size, TranslatorMapsBytes(in->rows));
+	return add_size(size, EndOfBuildBufferBytes(in->request->graphDegree));
+}
+
+static uint64
+AddLeanVecMargin(uint64 peak, Oid relid)
+{
+	return SvsBuildPeakCheckedAdd(peak,
+								  Max(peak / LEANVEC_MARGIN_DIVISOR, LEANVEC_MIN_MARGIN_BYTES),
+								  relid);
+}
+
+static uint64
+EstimateLeanVecPeak(const SvsBuildMemoryRequest *request,
+					SvsBuildMemoryEstimate *estimate)
+{
+	uint64		rows = (uint64) Max(request->numVectors, 0);
+	LeanVecPhaseInput in = {
+		.request = request,
+		.rows = rows,
+		.sampleRows = Min(rows, LEANVEC_TRAINING_SAMPLE_ROWS),
+		.dims = (uint64) request->dimensions,
+		.reducedDims = LeanVecReducedDims(request),
+		.rawBuffer = estimate->rawBuffer,
+		.residency = estimate->residency,
+	};
+	const struct
+	{
+		const char *name;
+		uint64		bytes;
+	}			phases[] = {
+		{"training", SvsLeanVecTrainingPeakBytes(request->numVectors, request->dimensions)},
+		{"matrix extraction", LeanVecMatrixExtractionPhase(&in)},
+		{"matrix assembly", LeanVecMatrixAssemblyPhase(&in)},
+		{"conversion", LeanVecConversionPhase(&in)},
+		{"pre-graph", LeanVecPreGraphPhase(&in)},
+		{"graph build", LeanVecGraphBuildPhase(&in)},
+		{"post build", LeanVecPostBuildPhase(&in)},
+	};
+	uint64		peak = 0;
+
+	estimate->trainingPeak = phases[0].bytes;
+	for (int i = 0; i < lengthof(phases); i++)
+	{
+		if (phases[i].bytes > peak)
+		{
+			peak = phases[i].bytes;
+			estimate->peakPhase = phases[i].name;
+		}
+	}
+	return AddLeanVecMargin(peak, request->relid);
+}
+
+SvsBuildMemoryEstimate
+SvsMemoryEstimateBuild(const SvsBuildMemoryRequest *request)
+{
+	SvsBuildMemoryEstimate estimate = {0};
+
+	estimate.rawBuffer = BuildRawBufferBytes(request);
+	estimate.residency = BuildResidencyBytes(request);
+
+	switch (request->compression)
+	{
+		case SVS_BUILD_COMPRESSION_NONE:
+			estimate.buildPeak = EstimateUncompressedPeak(request, &estimate);
+			return estimate;
+		case SVS_BUILD_COMPRESSION_LVQ:
+			estimate.buildPeak = EstimateLVQPeak(request, &estimate);
+			return estimate;
+		case SVS_BUILD_COMPRESSION_LEANVEC:
+			estimate.buildPeak = EstimateLeanVecPeak(request, &estimate);
+			return estimate;
+	}
+
+	elog(ERROR, "unrecognized build compression: %d", (int) request->compression);
+	pg_unreachable();
+}
+
+uint64
+SvsMemoryAdmitBuild(const SvsBuildMemoryRequest *request)
+{
+	SvsBuildMemoryEstimate estimate = SvsMemoryEstimateBuild(request);
+
+	ereport(DEBUG1,
+			(errmsg("build memory estimate for index %u", request->relid),
+			 errdetail_log("graphBytes " UINT64_FORMAT ", dataBytes " UINT64_FORMAT
+						   ", metadataBytes " UINT64_FORMAT
+						   "; residency " UINT64_FORMAT ", rawBuffer " UINT64_FORMAT
+						   ", trainingPeak " UINT64_FORMAT ", blockBytes " UINT64_FORMAT
+						   "; peak phase %s, buildPeak (margined) " UINT64_FORMAT " bytes.",
+						   request->graphBytes, request->dataBytes, request->metadataBytes,
+						   estimate.residency, estimate.rawBuffer,
+						   estimate.trainingPeak, request->blockBytes,
+						   estimate.peakPhase, estimate.buildPeak)));
+
+	SvsMemoryReserveBuild(MyDatabaseId, request->relid, estimate.buildPeak, estimate.residency);
+	return estimate.buildPeak;
 }
 
 void

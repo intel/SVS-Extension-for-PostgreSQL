@@ -146,7 +146,7 @@ The worker loads indexes on demand, not eagerly at startup, so the first insert 
 Vamana index state lives in background worker processes, one per enabled database, supervised by a launcher registered at server start. The launcher, per-database worker lifecycle, enablement catalog, crash-restart/backoff policy, per-database shared-memory slot layout, demand-driven loading, and the drain-and-stop shutdown path are documented separately in **[BGW_LAUNCHER.md](BGW_LAUNCHER.md)**. This section covers only the worker's data-plane behavior — how it serves backend requests once running.
 
 **Request serving:**
-- The per-database shared-memory region contains a per-backend slot array plus variable-length areas for query vectors, result TIDs, and distances
+- The per-database shared-memory region contains a per-backend slot array plus variable-length areas for query vectors (`VAMANA_MAX_DIM` floats per slot), result TIDs, and distances
 - Each slot has a kind (`VAMANA_SLOTKIND_SEARCH`, `_INSERT`, `_DELETE`, `_MAINTENANCE`, `_LOAD`, `_WARMUP`); backends set the kind and data, set status `PENDING`, and wait on a shared latch
 - The worker drains all pending slots each cycle: SEARCH slots are batched and dispatched to `SVSSearch`; write slots (`INSERT`, `DELETE`, `MAINTENANCE`) are dispatched one at a time via `VamanaWorkerProcessWriteSlot`
 - If the worker is unavailable or startup times out (controlled by `svs.worker_startup_timeout_ms`), the backend throws an error rather than silently falling back
@@ -756,7 +756,7 @@ Specified in the `WITH (...)` clause of `CREATE INDEX`.
 | `compression_type` | int | 0 | 0–2 | `0` = none, `1` = LeanVec, `2` = LVQ. |
 | `compression_primary` | int | 4 | -8–8 | Primary quantization under either scheme: `4`=UINT4, `-4`=INT4, `8`=UINT8, `-8`=INT8. |
 | `compression_secondary` | int | 8 | -8–8 | LeanVec secondary quantization, or the LVQ residual. Same values as primary, plus `0` = no residual (LVQ only). LVQ accepts the bit-width pairs (4,0), (8,0), (4,4), (4,8) and discards the sign; LeanVec requires `abs(primary) <= abs(secondary)`. |
-| `leanvec_dims` | int | -1 | -1–2000 | Reduced dimensions for LeanVec. `-1` = `dimensions / 2`. Ignored under LVQ, which quantizes in the original space. |
+| `leanvec_dims` | int | -1 | -1–16000 | Reduced dimensions for LeanVec. `-1` = `dimensions / 2`. Ignored under LVQ, which quantizes in the original space. |
 
 ---
 
@@ -869,7 +869,7 @@ To limit the effect:
 
 - Checkpoints block both searches and writes for their duration (see [8.2](#82-write-considerations)).
 - `PREPARE TRANSACTION` (two-phase commit) is not supported on a transaction that has inserted into a Vamana index (see [4.3](#43-insert-and-vacuum-behavior)).
-- Only `vector` (float32) and `halfvec` (float16) columns are supported; `sparsevec` and `bit` are not. The maximum dimension is 2000.
+- Only `vector` (float32) and `halfvec` (float16) columns are supported; `sparsevec` and `bit` are not. The maximum dimension is 16000, the pgvector limit.
 - The index serves only `ORDER BY ... LIMIT` nearest-neighbor scans.
 - At most 64 Vamana indexes can be live in one database (`VAMANA_MAX_INDEXES`).
 - After a worker crash, reload time grows with the total serialized index size.

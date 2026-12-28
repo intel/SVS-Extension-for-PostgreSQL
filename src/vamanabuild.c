@@ -12,8 +12,6 @@
 
 #include "postgres.h"
 
-#include <math.h>
-
 #include "vamana.h"
 #include "svs_build_thread_grant.h"
 #include "svs_index_residency.h"
@@ -31,7 +29,6 @@
 #include "access/xloginsert.h"
 #include "catalog/index.h"
 #include "commands/progress.h"
-#include "common/int.h"
 #include "miscadmin.h"
 #include "pgstat.h"
 #include "storage/bufmgr.h"
@@ -363,144 +360,22 @@ typedef struct VamanaSVSIndexParams
 	SVSDType		data_type;
 } VamanaSVSIndexParams;
 
-/*
- * The build-peak margin is a calibrated 15%. buildPeak/6 is ~16.7%, the
- * smallest integer divisor whose margin does not fall below 15% (7 would
- * give only ~14.3%, undershooting the calibrated figure).
- */
-#define VAMANA_BUILD_MEMORY_MARGIN_DIVISOR 6
-
-/*
- * Per-backend baseline: PostgreSQL/SVS/MKL build-time working set that
- * SVSEstimateBuildMemory's residency breakdown does not account for and
- * that does not scale with rawBuffer, the only fixed-cost term in the
- * build-peak estimate. Scales with vector dimensionality, not
- * compression_type. Measured on the single growable vector buffer, priced
- * by allocated capacity: compression none, LeanVec and LVQ, both vector
- * and halfvec storage, row counts 10k/100k/500k, graph_degree 32/128,
- * tables freshly VACUUM ANALYZEd so buffer capacity matches the row count
- * exactly, at exactly the three dimensions below; see SvsDimBaselineBytes
- * for how an unmeasured dimension is charged. This term is an order of
- * magnitude larger than a fresh idle backend's own RSS, so it is real
- * SVS/MKL build-time working set, not per-backend connection overhead;
- * three measured dimensions cannot separate the two further. Each value is
- * the largest shortfall (measured peak RSS minus residency plus rawBuffer)
- * observed at that dimension, so the baseline alone is already an exact
- * upper bound (worst measured ratio 1.0000, before margin) with no
- * adjustment needed, and cannot under-predict at a dimension it measured.
- */
-static const struct { int dims; double baseline_mb; } SvsDimBaselineTable[] = {
-	{ 128,  107.03 },
-	{ 768,  221.74 },
-	{ 1536, 223.20 },
-};
-
-/*
- * Dimension-dependent adjustment to rawBuffer, shared by every
- * compression_type. At every measured dimension the baseline term alone
- * already upper-bounds every measured configuration, so this multiplier
- * is zero at all three points. Kept as a table, rather than removed, so a
- * future dimension whose shortfall genuinely grows with rawBuffer has
- * somewhere to record a nonzero value without changing the estimate's
- * shape.
- */
-static const struct { int dims; double raw_multiplier; } SvsDimAdjustmentTable[] = {
-	{ 128,  0.0 },			/* fitted <= 0, clamped to zero */
-	{ 768,  0.0 },			/* fitted <= 0, clamped to zero */
-	{ 1536, 0.0 },			/* fitted <= 0, clamped to zero */
-};
-
-/*
- * LeanVec's extra full-precision working copy of the input, needed to
- * derive its reduced-dimension representation, as a multiple of
- * rawBuffer. Applied only when compression_type is
- * VAMANA_COMPRESSION_LEANVEC. Measured from the same sweep as
- * SvsDimBaselineTable: each value is the largest (shortfall - baseline) /
- * rawBuffer ratio observed for LeanVec at that dimension, so baseline plus
- * this multiplier times rawBuffer upper-bounds every measured LeanVec
- * configuration exactly (worst measured ratio 1.0000, before margin). At
- * dim=128 the baseline term alone already covers every measured LeanVec
- * configuration, so this multiplier is zero there; LeanVec's footprint at
- * that dimension ignores leanvec_dims and compression_primary in this SVS
- * build, so it reflects a fixed library fallback, not a tuned trade-off.
- * Same source as SvsDimBaselineTable above.
- */
-static const struct { int dims; double raw_multiplier; } SvsLeanVecExtraTable[] = {
-	{ 128,  0.0 },			/* fitted <= 0, clamped to zero */
-	{ 768,  1.26 },
-	{ 1536, 1.30 },
-};
-
-/*
- * Only 128, 768 and 1536 dimensions were measured, and interpolation across
- * three points is not supported by the data: the true progression across
- * dimensions decelerates, and three points cannot distinguish a curve from
- * noise well enough to fit one safely. So an unmeasured dimension is
- * charged the maximum value in the table rather than the nearest neighbour
- * or an interpolated one, on every one of these three tables independently.
- * That upper envelope is the only rule available from three points that
- * cannot under-predict at a dimension none of them measured; it is
- * conservative by construction, not by tuning, and it should be replaced by
- * real measurements at additional dimensions rather than by a fitted curve.
- */
-static double
-SvsDimBaselineBytes(int dimensions)
+static SvsBuildCompression
+SvsBuildCompressionFromReloption(int compressionType)
 {
-	double		maxMb = 0;
-
-	for (int i = 0; i < lengthof(SvsDimBaselineTable); i++)
+	switch (compressionType)
 	{
-		if (SvsDimBaselineTable[i].dims == dimensions)
-			return SvsDimBaselineTable[i].baseline_mb * 1024 * 1024;
-		maxMb = Max(maxMb, SvsDimBaselineTable[i].baseline_mb);
+		case VAMANA_COMPRESSION_NONE:
+			return SVS_BUILD_COMPRESSION_NONE;
+		case VAMANA_COMPRESSION_LVQ:
+			return SVS_BUILD_COMPRESSION_LVQ;
+		case VAMANA_COMPRESSION_LEANVEC:
+			return SVS_BUILD_COMPRESSION_LEANVEC;
+		default:
+			elog(ERROR, "unrecognized compression type: %d", compressionType);
 	}
-	return maxMb * 1024 * 1024;
-}
 
-static double
-SvsDimAdjustmentMultiplier(int dimensions)
-{
-	double		maxMultiplier = 0;
-
-	for (int i = 0; i < lengthof(SvsDimAdjustmentTable); i++)
-	{
-		if (SvsDimAdjustmentTable[i].dims == dimensions)
-			return SvsDimAdjustmentTable[i].raw_multiplier;
-		maxMultiplier = Max(maxMultiplier, SvsDimAdjustmentTable[i].raw_multiplier);
-	}
-	return maxMultiplier;
-}
-
-static double
-SvsLeanVecExtraMultiplier(int dimensions)
-{
-	double		maxMultiplier = 0;
-
-	for (int i = 0; i < lengthof(SvsLeanVecExtraTable); i++)
-	{
-		if (SvsLeanVecExtraTable[i].dims == dimensions)
-			return SvsLeanVecExtraTable[i].raw_multiplier;
-		maxMultiplier = Max(maxMultiplier, SvsLeanVecExtraTable[i].raw_multiplier);
-	}
-	return maxMultiplier;
-}
-
-/*
- * Adds a and b, raising an admission-time error naming relid rather than
- * silently wrapping, since every term downstream of this sum multiplies
- * numVectors by dimensions and a wrapped sum would under-predict the one
- * number this gate exists to get right.
- */
-static uint64
-SvsBuildPeakCheckedAdd(uint64 a, uint64 b, Oid relid)
-{
-	uint64		result;
-
-	if (pg_add_u64_overflow(a, b, &result))
-		ereport(ERROR,
-				(errcode(ERRCODE_PROGRAM_LIMIT_EXCEEDED),
-				 errmsg("build memory estimate for index %u overflowed", relid)));
-	return result;
+	pg_unreachable();
 }
 
 /*
@@ -539,7 +414,6 @@ VamanaBuildSVSIndexGoverned(const VamanaSVSIndexParams *params,
 	};
 	SVSAlgorithmBuilderTriple triple = SVSCreateAlgorithmBuilderTriple(&spec);
 	VamanaSVSBuildContext buildCtx;
-	Size		dataSize;
 
 	PG_TRY();
 	{
@@ -549,100 +423,26 @@ VamanaBuildSVSIndexGoverned(const VamanaSVSIndexParams *params,
 		 */
 		INJECTION_POINT("vamana-build-governed-pre-allocation", NULL);
 
-		/*
-		 * Unreachable in practice: dimensions is capped at VAMANA_MAX_DIM
-		 * (2000) by both callers, so firing needs more than ~2.3e15 vectors
-		 * on a 64-bit system.  Guards the multiplication as belt-and-braces.
-		 */
-		if (bufferCapacity > 0 &&
-			(size_t) params->dimensions > SIZE_MAX / sizeof(float) / (size_t) bufferCapacity)
-			ereport(ERROR,
-					(errcode(ERRCODE_PROGRAM_LIMIT_EXCEEDED),
-					 errmsg("vector dataset too large to index "
-							"(%d vectors x %d dimensions exceeds memory limit)",
-							numVectors, params->dimensions)));
-
-		/*
-		 * Priced against the buffer's allocated capacity rather than
-		 * numVectors: SvsVectorBuffer doubles on growth, so the buffer live
-		 * during the build can hold up to ~2x more than the final count.
-		 */
-		dataSize = (Size) bufferCapacity * params->dimensions * sizeof(float);
-
-		/*
-		 * Memory admission gate. Estimates this build's peak backend RSS
-		 * and reserves it against svs.max_build_memory and this database's
-		 * residency budget before SvsRunGovernedBuild below runs;
-		 * SvsMemoryReserveBuild raises its own ERROR, naming the GUC, on
-		 * rejection. This runs ahead of the CPU-side pending-build
-		 * admission inside SvsRunGovernedBuild further down, so a build
-		 * refused here never consumes a launcher grant slot; the accepted
-		 * cost of that order is that buildPeak stays committed while this
-		 * backend waits for the grant, bounded by vamana_worker_timeout_ms.
-		 */
 		{
 			SVSMemoryBreakdown breakdown;
-			uint64		rawBuffer = (uint64) dataSize;
-			uint64		residency;
-			uint64		buildPeak;
-			uint64		term;
+			SvsBuildMemoryRequest request;
+			uint64		blockBytes;
 
-			SVSEstimateBuildMemory(triple.builder, numVectors, &breakdown);
-
-			/*
-			 * The three components cross a C ABI from the SVS library. A
-			 * wrapped or zeroed estimate would silently pass a gate whose
-			 * only purpose is refusing an oversized build, so validate
-			 * before doing arithmetic on it: reject overflow on the sum,
-			 * and reject an implausible all-zero estimate for a non-empty
-			 * build.
-			 */
-			residency = SvsBuildPeakCheckedAdd(breakdown.graphBytes,
-												breakdown.dataBytes,
-												params->relid);
-			residency = SvsBuildPeakCheckedAdd(residency,
-												breakdown.metadataBytes,
-												params->relid);
-
-			if (numVectors > 0 && residency == 0)
-				ereport(ERROR,
-						(errcode(ERRCODE_INTERNAL_ERROR),
-						 errmsg("build memory estimate for index %u is implausible",
-								params->relid),
-						 errdetail("SVS reported a zero-byte estimate for a %d-vector build.",
-								   numVectors)));
-
-			buildPeak = SvsBuildPeakCheckedAdd(residency, rawBuffer, params->relid);
-			buildPeak = SvsBuildPeakCheckedAdd(buildPeak,
-												(uint64) SvsDimBaselineBytes(params->dimensions),
-												params->relid);
-
-			term = (uint64) ceil(SvsDimAdjustmentMultiplier(params->dimensions) * (double) rawBuffer);
-			buildPeak = SvsBuildPeakCheckedAdd(buildPeak, term, params->relid);
-
-			if (params->compression_type == VAMANA_COMPRESSION_LEANVEC)
-			{
-				term = (uint64) ceil(SvsLeanVecExtraMultiplier(params->dimensions) * (double) rawBuffer);
-				buildPeak = SvsBuildPeakCheckedAdd(buildPeak, term, params->relid);
-			}
-
-			/* Calibrated 15% margin; see VAMANA_BUILD_MEMORY_MARGIN_DIVISOR. */
-			buildPeak = SvsBuildPeakCheckedAdd(buildPeak,
-												buildPeak / VAMANA_BUILD_MEMORY_MARGIN_DIVISOR,
-												params->relid);
-
-			ereport(DEBUG1,
-					(errmsg("build memory estimate for index %u", params->relid),
-					 errdetail_log("graphBytes " UINT64_FORMAT ", dataBytes " UINT64_FORMAT
-								   ", metadataBytes " UINT64_FORMAT
-								   "; residency " UINT64_FORMAT ", rawBuffer " UINT64_FORMAT
-								   "; buildPeak (margined) " UINT64_FORMAT " bytes.",
-								   breakdown.graphBytes, breakdown.dataBytes,
-								   breakdown.metadataBytes, residency, rawBuffer,
-								   buildPeak)));
-
-			SvsMemoryReserveBuild(MyDatabaseId, params->relid, buildPeak, residency);
-			*buildPeakOut = buildPeak;
+			SVSEstimateBuildMemory(triple.builder, numVectors, &breakdown, &blockBytes);
+			request = (SvsBuildMemoryRequest) {
+				.relid = params->relid,
+				.compression = SvsBuildCompressionFromReloption(params->compression_type),
+				.numVectors = numVectors,
+				.bufferCapacity = bufferCapacity,
+				.dimensions = params->dimensions,
+				.leanvecDims = params->leanvec_dims,
+				.graphDegree = params->graph_degree,
+				.blockBytes = blockBytes,
+				.graphBytes = breakdown.graphBytes,
+				.dataBytes = breakdown.dataBytes,
+				.metadataBytes = breakdown.metadataBytes,
+			};
+			*buildPeakOut = SvsMemoryAdmitBuild(&request);
 		}
 
 		buildCtx = (VamanaSVSBuildContext) {
@@ -722,6 +522,7 @@ vamanabuild(Relation heap, Relation index, IndexInfo *indexInfo)
 	buildstate.reltuples = table_index_build_scan(heap, index, indexInfo,
 												  true, true, BuildCallback,
 												  (void *) &buildstate, NULL);
+	SvsVectorBufferShrinkToFit(&buildstate.vectors);
 
 	ereport(NOTICE,
 			(errmsg("buffered %d vectors for SVS index build", (int) buildstate.vectors.count)));
@@ -1154,6 +955,7 @@ VamanaRebuildFromTable(Relation index)
 	UnregisterSnapshot(snapshot);
 	table_close(heap, NoLock);
 	UnlockRelationOid(index->rd_index->indrelid, AccessShareLock);
+	SvsVectorBufferShrinkToFit(&vectors);
 
 	if (vectors.count == 0)
 	{

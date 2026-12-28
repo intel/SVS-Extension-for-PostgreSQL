@@ -64,11 +64,6 @@ typedef void *SVSIndexHandle;
 #define SVS_BUILD_REQUEST_PENDING 0
 #define SVS_BUILD_REQUEST_GRANTED 1
 
-/*
- * Maximum number of external IDs that fit in one delete slot submission.
- * The query-vector buffer (float[2000]) is reused to carry size_t IDs:
- * (2000 * 4) / 8 = 1000.
- */
 #define VAMANA_MAX_DELETE_IDS  1000
 
 /*
@@ -818,9 +813,6 @@ float		  *VamanaWorkerSlotDistances(VamanaWorkerShmem *entry, int slotIdx);
  * The backend fills this before setting the slot PENDING; the BGW reads it
  * inside VamanaWorkerProcessLoadSlot to load the index from its save directory
  * without opening the index relation (which the backend holds AEL on).
- *
- * Size check: sizeof(VamanaLoadParams) must fit in float[VAMANA_MAX_DIM].
- * float[2000] = 8000 bytes; this struct is ~72 bytes — well within budget.
  */
 typedef struct VamanaLoadParams
 {

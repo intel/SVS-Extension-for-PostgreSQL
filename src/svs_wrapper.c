@@ -869,7 +869,8 @@ SVSComputeCapacityHeadroomVectors(const SVSBuildConfig *config)
 }
 
 void
-SVSEstimateBuildMemory(SVSBuilderHandle builder, int numVectors, SVSMemoryBreakdown *out)
+SVSEstimateBuildMemory(SVSBuilderHandle builder, int numVectors, SVSMemoryBreakdown *out,
+					   uint64 *blockBytesOut)
 {
 	svs_error_h error = svs_error_create();
 	svs_memory_breakdown_t breakdown = SVS_INIT_MEMORY_BREAKDOWN();
@@ -888,6 +889,7 @@ SVSEstimateBuildMemory(SVSBuilderHandle builder, int numVectors, SVSMemoryBreakd
 	out->graphBytes = breakdown.graph_bytes;
 	out->dataBytes = breakdown.data_bytes;
 	out->metadataBytes = breakdown.metadata_bytes;
+	*blockBytesOut = blocksizeBytes;
 }
 
 uint64

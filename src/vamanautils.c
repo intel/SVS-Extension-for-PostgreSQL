@@ -48,12 +48,10 @@
 
 /* The supported indexed types, one descriptor each. */
 static const VamanaTypeInfo vector_info = {
-	.maxDimensions = VAMANA_MAX_DIM,
 	.elementSize = sizeof(float),
 	.dataType = SVS_DTYPE_FLOAT32
 };
 static const VamanaTypeInfo halfvec_info = {
-	.maxDimensions = VAMANA_MAX_DIM,
 	.elementSize = sizeof(half),
 	.dataType = SVS_DTYPE_FLOAT16
 };

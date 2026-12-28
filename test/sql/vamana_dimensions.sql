@@ -65,3 +65,11 @@ CREATE INDEX ON t USING vamana (val halfvec_l2_ops);
 SELECT id FROM t ORDER BY val <-> '[1,2,3]' LIMIT 5;
 
 DROP TABLE t;
+
+CREATE TABLE t (id int PRIMARY KEY, val vector(16000));
+INSERT INTO t SELECT g, array_fill(g::real, ARRAY[16000])::vector FROM generate_series(1, 10) g;
+CREATE INDEX ON t USING vamana (val vector_l2_ops);
+
+SELECT id FROM t ORDER BY val <-> (SELECT val FROM t WHERE id = 3) LIMIT 1;
+
+DROP TABLE t;

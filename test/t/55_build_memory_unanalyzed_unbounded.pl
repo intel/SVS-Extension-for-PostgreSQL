@@ -15,9 +15,9 @@
 # table_index_build_scan has already returned -- so for an unanalyzed table
 # there is no check in effect anywhere while the buffer is actually growing.
 #
-# This reuses 38_build_large_vector_buffer.pl's case 2 shape (dim 2000,
-# 128,001 unanalyzed rows, svs.max_build_memory = 1024MB, the doubling
-# crossing from capacity 128000 to 256000) and adds the piece that file does
+# This reuses 38_build_large_vector_buffer.pl's case 2 shape (dim 16000,
+# 16,001 unanalyzed rows, svs.max_build_memory = 1024MB, the doubling
+# crossing from capacity 16000 to 32000) and adds the piece that file does
 # not check: the backend's own resident memory (/proc/<pid>/status VmRSS),
 # polled while the build is in progress, to directly show the backend's RSS
 # climbs well past the configured ceiling before the post-scan gate ever
@@ -53,8 +53,8 @@ $node->safe_psql('postgres',
 my $worker_pid = wait_for_worker($node);
 ok($worker_pid =~ /^\d+$/, 'worker is running before the build');
 
-my $dim  = 2000;
-my $rows = 128001;
+my $dim  = 16000;
+my $rows = 16001;
 my $ceiling_bytes = 1024 * 1024 * 1024;	# svs.max_build_memory = 1024MB
 
 my $t_start = time();
