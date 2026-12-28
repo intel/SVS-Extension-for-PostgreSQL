@@ -69,7 +69,7 @@ sub expected_leanvec_build_peak
 		4 * $rows * $dims + $copies * 4 * $sample * $dims + 8 * $dims * $dims,
 		$e{raw} + 4 * $sample * $dims + 4 * $dims * $dims + 4 * $dims * $reduced,
 		$e{raw} + 12 * $dims * $reduced,
-		$e{raw} + $projection + 4 * $rows * $reduced + 4 * $batch * ($dims + $reduced) + $e{data},
+		$e{raw} + $projection + $blocks * $per_block * 4 * $reduced + 4 * $batch * ($dims + $reduced),
 		$e{raw} + $projection + $e{data} + $blocks * $per_block * 4 * $reduced,
 		$e{raw} + $projection + $e{residency},
 		$e{raw} + $projection + $e{data} + $e{graph} + 48 * next_power_of_two(2 * $rows)

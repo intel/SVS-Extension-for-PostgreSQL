@@ -1074,6 +1074,8 @@ SELECT * FROM svs_memory_estimate_build(1, 'leanvec', 500000, 500000, 128, -1, 1
 
 SELECT * FROM svs_memory_estimate_build(1, 'leanvec', 500000, 500000, 1536, -1, 32, 536870912, 268435456, 1633681408, 12500004);
 
+SELECT * FROM svs_memory_estimate_build(1, 'leanvec', 500000, 500000, 1536, -1, 32, 536870912, 268435456, 104857600, 12500004);
+
 SELECT * FROM svs_memory_estimate_build(1, 'leanvec', 600, 600, 1536, -1, 64, 4194304, 2097152, 4194304, 15004);
 
 SELECT * FROM svs_memory_estimate_build(1, 'leanvec', 10000, 10000, 128, -1, 16, 65536, 1310720, 2621440, 209715200);

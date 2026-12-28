@@ -902,26 +902,32 @@ LeanVecMatrixAssemblyPhase(const LeanVecPhaseInput *in)
 }
 
 static Size
+LeanVecReducedCopyBytes(const LeanVecPhaseInput *in)
+{
+	uint64		rowsPerBlock = LeanVecReducedRowsPerBlock(in->request->blockBytes,
+														  in->reducedDims);
+	uint64		blocks = in->rows / rowsPerBlock + (in->rows % rowsPerBlock != 0);
+
+	return FloatMatrixBytes(mul_size(blocks, rowsPerBlock), in->reducedDims);
+}
+
+static Size
 LeanVecConversionPhase(const LeanVecPhaseInput *in)
 {
 	uint64		batchRows = LeanVecConversionBatchRows(in->rows);
 	Size		size = add_size(in->rawBuffer, LeanVecProjectionBytes(in));
 
-	size = add_size(size, FloatMatrixBytes(in->rows, in->reducedDims));
-	size = add_size(size, FloatMatrixBytes(batchRows, add_size(in->dims, in->reducedDims)));
-	return add_size(size, in->request->dataBytes);
+	size = add_size(size, LeanVecReducedCopyBytes(in));
+	return add_size(size, FloatMatrixBytes(batchRows, add_size(in->dims, in->reducedDims)));
 }
 
 static Size
 LeanVecPreGraphPhase(const LeanVecPhaseInput *in)
 {
-	uint64		rowsPerBlock = LeanVecReducedRowsPerBlock(in->request->blockBytes,
-														  in->reducedDims);
-	uint64		blocks = in->rows / rowsPerBlock + (in->rows % rowsPerBlock != 0);
 	Size		size = add_size(in->rawBuffer, LeanVecProjectionBytes(in));
 
 	size = add_size(size, in->request->dataBytes);
-	return add_size(size, FloatMatrixBytes(mul_size(blocks, rowsPerBlock), in->reducedDims));
+	return add_size(size, LeanVecReducedCopyBytes(in));
 }
 
 static Size
