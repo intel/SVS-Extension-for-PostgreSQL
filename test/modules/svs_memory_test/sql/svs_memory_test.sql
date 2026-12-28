@@ -1080,7 +1080,7 @@ SELECT * FROM svs_memory_estimate_build(1, 'leanvec', 10000, 10000, 128, -1, 16,
 
 SELECT * FROM svs_memory_estimate_build(1, 'leanvec', 500000, 999996, 128, -1, 128, 536870912, 270532608, 593494016, 12500004);
 
-SELECT * FROM svs_memory_estimate_build(1, 'leanvec', 600, 600, 4096, 8192, 64, 4194304, 2097152, 4194304, 15004);
+SELECT * FROM svs_memory_estimate_build(1, 'leanvec', 600, 600, 4096, 4096, 64, 4194304, 2097152, 4194304, 15004);
 
 SELECT * FROM svs_memory_estimate_build(1, 'leanvec', 0, 0, 128, -1, 32, 0, 0, 0, 0);
 
@@ -1090,7 +1090,7 @@ SELECT * FROM svs_memory_estimate_build(1, 'leanvec', 600, 600, 1, -1, 32, 4096,
 
 DO $$
 BEGIN
-    PERFORM svs_memory_estimate_build(1, 'leanvec', 1, 1, 1200000000, 2147483647, 32, 0, 1, 1, 1);
+    PERFORM svs_memory_estimate_build(1, 'leanvec', 1, 1, 1400000000, 1400000000, 32, 0, 1, 1, 1);
     RAISE EXCEPTION 'phase overflow was not refused';
 EXCEPTION WHEN program_limit_exceeded THEN
     RAISE NOTICE 'phase overflow refused';

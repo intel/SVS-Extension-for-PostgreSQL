@@ -37,6 +37,17 @@ SvsVectorBufferAppend(SvsVectorBuffer *buf, const float *vec)
 }
 
 void
+SvsVectorBufferShrinkToFit(SvsVectorBuffer *buf)
+{
+	if (buf->count == 0 || buf->count >= buf->capacity)
+		return;
+
+	buf->data = repalloc_huge(buf->data,
+							  (Size) buf->count * buf->dimensions * sizeof(float));
+	buf->capacity = buf->count;
+}
+
+void
 SvsVectorBufferFree(SvsVectorBuffer *buf)
 {
 	pfree(buf->data);

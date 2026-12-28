@@ -13,8 +13,8 @@
 # refused on reltuples alone, before the heap scan runs.  And covers the
 # estimate no longer including a separate scan-buffer term now that
 # BuildCallback writes directly into the same flat buffer the build uses,
-# and that the rawBuffer term itself prices that buffer's real allocated
-# capacity rather than just the final row count.
+# and that the rawBuffer term prices the final row count whatever the
+# reltuples estimate was.
 #
 # Also covers three joint-integration scenarios that need both the build and
 # residency axes wired together: the counter staying correct across the
@@ -115,32 +115,24 @@ unlike($log, qr/scanBuffer/,
   or diag("log: $log");
 $node->safe_psql('postgres', "DROP INDEX gate_idx;");
 
-# rawBuffer must price SvsVectorBuffer's real allocated capacity, not just
-# the final row count: the buffer doubles on growth, so it can end up
-# allocated near 2x whatever the final count alone suggests. Two tables
-# with the identical final row count and dimensions, differing only in the
-# reltuples estimate on file before the build scans them, isolate exactly
-# that term: A's estimate matches its real row count (no doubling,
-# capacity stays at the row count), B's estimate is low enough that one
-# doubling happens mid-scan (capacity ends up ~2x A's). Every other input
-# to the estimate depends only on the final row count, identical for both,
-# so the two builds' logged rawBuffer values must differ by exactly
-# (B's capacity - A's capacity) * dimensions * sizeof(float).
 {
 	my $rows = 1001;
-	my $capacity_a = 1001;
-	my $capacity_b = 1200;
 
 	$node->safe_psql('postgres', qq(
 		CREATE TABLE bufcap_a_tbl (id serial PRIMARY KEY, c1 vector($dim));
 		INSERT INTO bufcap_a_tbl (c1)
 			SELECT ARRAY[$array_sql]::vector FROM generate_series(1, $rows) i;
-		UPDATE pg_class SET reltuples = $capacity_a WHERE relname = 'bufcap_a_tbl';
+		UPDATE pg_class SET reltuples = $rows WHERE relname = 'bufcap_a_tbl';
 
 		CREATE TABLE bufcap_b_tbl (id serial PRIMARY KEY, c1 vector($dim));
 		INSERT INTO bufcap_b_tbl (c1)
 			SELECT ARRAY[$array_sql]::vector FROM generate_series(1, $rows) i;
 		UPDATE pg_class SET reltuples = 600 WHERE relname = 'bufcap_b_tbl';
+
+		CREATE TABLE bufcap_c_tbl (id serial PRIMARY KEY, c1 vector($dim));
+		INSERT INTO bufcap_c_tbl (c1)
+			SELECT ARRAY[$array_sql]::vector FROM generate_series(1, $rows) i;
+		UPDATE pg_class SET reltuples = -1 WHERE relname = 'bufcap_c_tbl';
 	));
 
 	my $raw_buffer_of = sub {
@@ -159,12 +151,16 @@ $node->safe_psql('postgres', "DROP INDEX gate_idx;");
 
 	my $raw_buffer_a = $raw_buffer_of->('bufcap_a_tbl', 'bufcap_a_idx');
 	my $raw_buffer_b = $raw_buffer_of->('bufcap_b_tbl', 'bufcap_b_idx');
+	my $raw_buffer_c = $raw_buffer_of->('bufcap_c_tbl', 'bufcap_c_idx');
 
-	my $expected_diff = ($capacity_b - $capacity_a) * $dim * 4;	# sizeof(float)
-	is($raw_buffer_b - $raw_buffer_a, $expected_diff,
-		'bufcap: rawBuffer prices the buffer\'s real allocated capacity, not just the final row count');
+	is($raw_buffer_a, $rows * $dim * 4,
+		'bufcap: rawBuffer prices the final row count when reltuples matches it');
+	is($raw_buffer_b, $rows * $dim * 4,
+		'bufcap: rawBuffer prices the final row count after the buffer grew past it');
+	is($raw_buffer_c, $rows * $dim * 4,
+		'bufcap: rawBuffer prices the final row count for a never-analyzed table');
 
-	$node->safe_psql('postgres', "DROP TABLE bufcap_a_tbl; DROP TABLE bufcap_b_tbl;");
+	$node->safe_psql('postgres', "DROP TABLE bufcap_a_tbl; DROP TABLE bufcap_b_tbl; DROP TABLE bufcap_c_tbl;");
 }
 
 # The pre-scan estimate uses reltuples, not the real row count, so it can be

@@ -105,8 +105,8 @@ is($worker_state, 'running', 'worker reached the running state, not stuck starti
 		'case2: the table is never analyzed, so the pre-scan estimate is skipped')
 	  or diag("reltuples: $reltuples");
 
-	# Below case 2's real buildPeak (raw buffer alone is ~1.9 GiB at the
-	# post-growth capacity of 32000).
+	# Below case 2's real buildPeak (raw buffer alone is ~0.95 GiB at
+	# 16001 rows).
 	$node->safe_psql('postgres', "ALTER SYSTEM SET svs.max_build_memory = '1024MB';");
 	$node->reload;
 	my $shown_limit = $node->safe_psql('postgres', "SHOW svs.max_build_memory;");

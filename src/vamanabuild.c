@@ -521,6 +521,7 @@ vamanabuild(Relation heap, Relation index, IndexInfo *indexInfo)
 	buildstate.reltuples = table_index_build_scan(heap, index, indexInfo,
 												  true, true, BuildCallback,
 												  (void *) &buildstate, NULL);
+	SvsVectorBufferShrinkToFit(&buildstate.vectors);
 
 	ereport(NOTICE,
 			(errmsg("buffered %d vectors for SVS index build", (int) buildstate.vectors.count)));
@@ -953,6 +954,7 @@ VamanaRebuildFromTable(Relation index)
 	UnregisterSnapshot(snapshot);
 	table_close(heap, NoLock);
 	UnlockRelationOid(index->rd_index->indrelid, AccessShareLock);
+	SvsVectorBufferShrinkToFit(&vectors);
 
 	if (vectors.count == 0)
 	{

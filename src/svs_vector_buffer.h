@@ -25,6 +25,7 @@ typedef struct SvsVectorBuffer
 
 extern void SvsVectorBufferInit(SvsVectorBuffer *buf, int64 estimatedRows, int dimensions);
 extern void SvsVectorBufferAppend(SvsVectorBuffer *buf, const float *vec);
+extern void SvsVectorBufferShrinkToFit(SvsVectorBuffer *buf);
 extern void SvsVectorBufferFree(SvsVectorBuffer *buf);
 
 #endif							/* SVS_VECTOR_BUFFER_H */
